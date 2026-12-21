@@ -137,6 +137,11 @@ async fn send_request(
 }
 
 #[tauri::command]
+fn compile_source(source: String) -> Result<String, String> {
+    spike_rust_compiler::compile(&source).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn scan_hubs(state: State<'_, AppState>) -> Result<Vec<HubDevice>, String> {
     let manager = Manager::new()
         .await
@@ -440,7 +445,8 @@ fn main() {
     tauri::Builder::default()
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
-            compile_source,\n            scan_hubs,
+            compile_source,
+            scan_hubs,
             connect_hub,
             disconnect_hub,
             upload_program,
