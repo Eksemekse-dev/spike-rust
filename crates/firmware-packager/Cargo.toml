@@ -1,0 +1,6 @@
+[package]
+name = "firmware-packager"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "Pure-Rust ELF32-to-flash binary extractor and STM32 DfuSe (.dfu) packager"

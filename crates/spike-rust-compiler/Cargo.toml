@@ -1,0 +1,9 @@
+[package]
+name = "spike-rust-compiler"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "Native SPRB binary compiler for SpikeRust (STM32F413 Cortex-M4F, no MicroPython)"
+
+[dependencies]
+spikerust-runtime-core = { path = "../../firmware/runtime-core" }

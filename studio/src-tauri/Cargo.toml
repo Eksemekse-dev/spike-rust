@@ -1,0 +1,23 @@
+[package]
+name = "spikerust-studio"
+version = "0.2.0"
+description = "Native Windows IDE & USB DFU flasher for LEGO SPIKE Prime Rust firmware"
+authors = ["Eksemekse-dev"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+firmware-packager = { path = "../../crates/firmware-packager" }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+spike-prime-protocol = { path = "../../crates/spike-prime-protocol" }
+spike-rust-compiler = { path = "../../crates/spike-rust-compiler" }
+spikerust-runtime-core = { path = "../../firmware/runtime-core" }
+firmware-packager = { path = "../../crates/firmware-packager" }
+btleplug = "0.11"
+futures = "0.3"
+nusb = "0.2"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["time", "sync", "rt"] }
+uuid = "1"

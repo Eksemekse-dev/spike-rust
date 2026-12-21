@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default SpikeRust Studio capabilities (core events, window, IPC commands)",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}

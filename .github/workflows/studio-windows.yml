@@ -1,0 +1,110 @@
+name: SpikeRust Firmware & Windows EXE
+
+on:
+  push:
+    branches: [main, "studio/**"]
+    paths:
+      - "studio/**"
+      - "crates/**"
+      - "firmware/**"
+      - "docs/**"
+      - ".github/workflows/studio-windows.yml"
+  pull_request:
+    paths:
+      - "studio/**"
+      - "crates/**"
+      - "firmware/**"
+      - "docs/**"
+      - ".github/workflows/studio-windows.yml"
+  workflow_dispatch:
+
+jobs:
+  firmware:
+    name: Build Native ARM Firmware (STM32F413)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust + ARM Cortex-M4F target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+
+      - name: Test SPIKE Prime protocol crate
+        run: cargo test --manifest-path crates/spike-prime-protocol/Cargo.toml
+
+      - name: Test portable native VM runtime core
+        run: cargo test --manifest-path firmware/runtime-core/Cargo.toml
+
+      - name: Test native SPRB compiler
+        run: cargo test --manifest-path crates/spike-rust-compiler/Cargo.toml
+
+      - name: Test DfuSe firmware packager
+        run: cargo test --manifest-path crates/firmware-packager/Cargo.toml
+
+      - name: Build bare-metal STM32F413 firmware (thumbv7em-none-eabihf)
+        run: |
+          cargo build \
+            --manifest-path firmware/hub-stm32f413/Cargo.toml \
+            --target thumbv7em-none-eabihf \
+            --release
+
+      - name: Package .bin and .dfu firmware images
+        run: |
+          mkdir -p dist-firmware
+          cp firmware/hub-stm32f413/target/thumbv7em-none-eabihf/release/spikerust-hub dist-firmware/spikerust-hub.elf
+          cargo run --manifest-path crates/firmware-packager/Cargo.toml -- \
+            dist-firmware/spikerust-hub.elf \
+            dist-firmware/spikerust-hub.bin \
+            dist-firmware/spikerust-hub.dfu
+          ls -lh dist-firmware
+
+      - name: Upload native firmware artifacts (.elf, .bin, .dfu)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpikeRust-Firmware-${{ github.run_number }}
+          path: dist-firmware/*
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-exe:
+    name: Build SpikeRust Studio Windows EXE
+    needs: firmware
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: studio
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust + ARM Cortex-M4F target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install frontend dependencies
+        run: npm install
+
+      - name: Check Windows backend + embedded firmware build
+        run: cargo check --manifest-path src-tauri/Cargo.toml
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Build Tauri Windows EXE
+        run: npm run tauri build
+
+      - name: Upload Windows EXE artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpikeRust-Studio-Windows-EXE-${{ github.run_number }}
+          path: |
+            studio/src-tauri/target/release/spikerust-studio.exe
+            studio/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
