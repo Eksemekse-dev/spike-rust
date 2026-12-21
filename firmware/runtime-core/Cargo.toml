@@ -1,0 +1,9 @@
+[package]
+name = "spikerust-runtime-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Portable no_std runtime contracts for SpikeRust hub support"
+
+[lib]
+path = "src/lib.rs"
