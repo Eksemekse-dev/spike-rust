@@ -8,7 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   Activity, Bluetooth, Cable, ChevronDown, CircleHelp, Code2, Cpu,
-  Download, FileCode2, Folder, HardDriveUpload, Play, Plus, Radio,
+  Download, FileCode2, FilePlus2, Folder, FolderPlus, HardDriveUpload, Play, Plus, Radio,
   Square, Terminal, Upload, Usb, Zap
 } from "lucide-react";
 import "./style.css";
@@ -92,6 +92,7 @@ function App() {
   const [flashing, setFlashing] = useState(false);
   const [flashProgress, setFlashProgress] = useState(null);
   const [activeFile, setActiveFile] = useState("main.rs");
+  const [workspaceFiles, setWorkspaceFiles] = useState([]);
   const [tab, setTab] = useState("terminal");
   const [hubs, setHubs] = useState([]);
   const [usbHubs, setUsbHubs] = useState([]);
@@ -118,6 +119,71 @@ function App() {
 
   const addProblem = (source, message) =>
     setProblems((old) => [...old, { source, message }]);
+
+  const refreshWorkspace = async () => {
+    const entries = await invoke("workspace_list");
+    setWorkspaceFiles(entries);
+    return entries;
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        let entries = await invoke("workspace_list");
+        if (!entries.some((entry) => entry.path === "main.rs" && !entry.is_dir)) {
+          await invoke("workspace_write_file", { path: "main.rs", content: TEMPLATES[0].code });
+          entries = await invoke("workspace_list");
+        }
+        const initialCode = await invoke("workspace_read_file", { path: "main.rs" });
+        if (!cancelled) {
+          setWorkspaceFiles(entries);
+          setCode(initialCode);
+        }
+      } catch (error) {
+        if (!cancelled) addLog(`Nie udało się otworzyć workspace: ${String(error)}`, "warn", "ide");
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  const openWorkspaceFile = async (path) => {
+    try {
+      const content = await invoke("workspace_read_file", { path });
+      setCode(content);
+      setActiveFile(path);
+      setCompiled(null);
+      setTab("terminal");
+      addLog(`Otwarto ${path}`, "info", "ide");
+    } catch (error) {
+      addLog(`Nie można otworzyć ${path}: ${String(error)}`, "warn", "ide");
+    }
+  };
+
+  const createWorkspaceFile = async () => {
+    const path = window.prompt("Ścieżka nowego pliku (np. scripts/test.rs):", "scripts/new.rs");
+    if (!path) return;
+    try {
+      await invoke("workspace_create_entry", { path, isDir: false });
+      await invoke("workspace_write_file", { path, content: "fn main() {\\n    hub::log(\"New script\");\\n}\\n" });
+      await refreshWorkspace();
+      await openWorkspaceFile(path);
+    } catch (error) {
+      addLog(`Nie można utworzyć pliku: ${String(error)}`, "warn", "ide");
+    }
+  };
+
+  const createWorkspaceFolder = async () => {
+    const path = window.prompt("Ścieżka nowego folderu:", "scripts/new-folder");
+    if (!path) return;
+    try {
+      await invoke("workspace_create_entry", { path, isDir: true });
+      await refreshWorkspace();
+      addLog(`Utworzono folder ${path}`, "success", "ide");
+    } catch (error) {
+      addLog(`Nie można utworzyć folderu: ${String(error)}`, "warn", "ide");
+    }
+  };
 
   useEffect(() => {
     invoke("get_embedded_firmware_info")
@@ -172,6 +238,9 @@ function App() {
     setCode(t.code);
     setCompiled(null);
     setActiveFile("main.rs");
+    invoke("workspace_write_file", { path: "main.rs", content: t.code })
+      .then(() => refreshWorkspace())
+      .catch((error) => addLog(`Nie zapisano szablonu: ${String(error)}`, "warn", "ide"));
     addLog(`Załadowano szablon: ${t.name}`, "info", "ide");
   };
 
@@ -333,7 +402,7 @@ function App() {
     try {
       const res = compiled || await compileProgram();
       await invoke("upload_program", {
-        filename: "main.sprb",
+        filename: activeFile.split("/").pop().replace(/\\.rs$/i, ".sprb"),
         slot: 0,
         program: res.binary,
         startAfterUpload: true
@@ -360,9 +429,9 @@ function App() {
 
   const saveFile = async () => {
     try {
-      const bytes = Array.from(new TextEncoder().encode(code));
-      const path = await invoke("export_binary_file", { filename: "main.rs", data: bytes });
-      addLog(`Zapisano main.rs -> ${path}`, "success", "ide");
+      await invoke("workspace_write_file", { path: activeFile, content: code });
+      await refreshWorkspace();
+      addLog(`Zapisano ${activeFile} w workspace`, "success", "ide");
       if (compiled) {
         const binPath = await invoke("export_binary_file", { filename: "main.sprb", data: compiled.binary });
         addLog(`Zapisano binarkę natywną main.sprb -> ${binPath}`, "success", "ide");
@@ -419,23 +488,29 @@ function App() {
         <aside className="sidebar">
           <div className="side-heading">
             EKSPLORATOR
-            <button className="icon-mini" title="Resetuj do czystego szablonu" onClick={() => loadTemplate(0)}>
-              <Plus size={15}/>
-            </button>
+            <span style={{ display: "flex", gap: 5 }}>
+              <button className="icon-mini" title="Nowy plik" onClick={createWorkspaceFile}>
+                <FilePlus2 size={15}/>
+              </button>
+              <button className="icon-mini" title="Nowy folder" onClick={createWorkspaceFolder}>
+                <FolderPlus size={15}/>
+              </button>
+            </span>
           </div>
           <div className="tree-root"><Folder size={15} className="folder-icon"/> spike-native-project</div>
-          <button
-            className={activeFile === "main.rs" ? "tree-file selected" : "tree-file"}
-            onClick={() => { setActiveFile("main.rs"); if (tab === "disasm") setTab("terminal"); }}
-          >
-            <FileCode2 size={15}/> main.rs <span className="file-dot"/>
-          </button>
-          <button
-            className={activeFile === "main.sprb" ? "tree-file selected" : "tree-file"}
-            onClick={openDisasm}
-          >
-            <FileCode2 size={15}/> main.sprb {compiled ? `(${compiled.size_bytes}B)` : ""}
-          </button>
+          {workspaceFiles.map((entry) => (
+            <button
+              key={entry.path}
+              className={!entry.is_dir && activeFile === entry.path ? "tree-file selected" : "tree-file"}
+              style={{ paddingLeft: `${18 + entry.path.split("/").length * 9}px` }}
+              onClick={() => !entry.is_dir && openWorkspaceFile(entry.path)}
+              disabled={entry.is_dir}
+            >
+              {entry.is_dir ? <Folder size={14}/> : <FileCode2 size={14}/>}
+              {entry.name}
+              {!entry.is_dir && activeFile === entry.path ? <span className="file-dot"/> : null}
+            </button>
+          ))}
 
           <div className="side-divider"/>
           <div className="side-heading">FIRMWARE &amp; HUB</div>
