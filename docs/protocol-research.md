@@ -11,22 +11,20 @@ The hub exposes a BLE GATT service:
 - RX (host writes without response): 0000FD02-0001-1000-8000-00805F9B34FB
 - TX (hub notifications): 0000FD02-0002-1000-8000-00805F9B34FB
 
-The hub advertises the service UUID. The Windows host now has an initial native scan command that filters for this service. A discovered device is not yet a connected device.
+The Windows host implements:
+- advertisement scanning filtered by the SPIKE service UUID;
+- GATT connection to a selected discovered peripheral;
+- service and characteristic discovery;
+- TX notification subscription;
+- InfoRequest transmission and InfoResponse parsing with an eight-second timeout.
 
-The full connection sequence still needs to:
-1. Connect to the selected peripheral.
-2. Enable notifications on TX.
-3. Send InfoRequest.
-4. Parse InfoResponse and retain the negotiated limits.
-5. Split every outgoing frame into writes no larger than max_packet_size.
-
-The current desktop backend implements scanning only. GATT connection, notification subscription, handshake transaction matching, and timeouts remain future work.
+The InfoResponse limits are parsed and surfaced to the UI. The current connection code does not yet retain a full bidirectional notification task after the handshake, so runtime console logs are not streamed yet.
 
 ## Message encoding
 
 A payload is encoded with LEGO's SPIKE-specific COBS variant, each encoded byte is XORed with 0x03, and the frame is terminated by 0x02. A leading 0x01 is used for high-priority framing. This is not ordinary COBS framing.
 
-The Rust crate now provides:
+The Rust crate provides:
 - low- and high-priority frame encoding;
 - complete frame decoding;
 - an incremental frame assembler that tolerates arbitrary notification boundaries and preserves a low-priority frame interrupted by a high-priority frame;
@@ -37,18 +35,18 @@ All multi-byte message fields are little-endian. Message types and payload layou
 
 ## Current implementation boundary
 
-Implemented:
+Implemented in code:
 - public BLE service and characteristic UUID constants;
 - documented message type constants;
 - frame encoding/decoding and incremental assembly;
 - packet splitting and InfoRequest construction;
 - InfoResponse parsing;
-- initial Windows BLE scan command and a UI action that displays matching SPIKE Prime advertisements.
+- initial Windows BLE scanning and device listing;
+- GATT connection, TX notification subscription, and the InfoRequest/InfoResponse handshake.
 
 Not implemented:
-- connecting to a selected hub;
-- TX notification subscription and live frame routing;
-- request/response matching and timeouts;
+- persistent notification routing and live console logs;
+- request/response matching for operations beyond the initial handshake;
 - full program upload, CRC32 transfer workflow, and program-flow operations;
 - decoding all device notifications;
 - USB DFU firmware installation;
