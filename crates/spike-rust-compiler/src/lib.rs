@@ -197,7 +197,17 @@ mod tests {
     }
 
     #[test]
-    fn compiles_sensor_reads_for_all_supported_sensor_families() {\n        let source = "fn main() {\\n    sensor::distance_mm(Port::B);\\n    sensor::force_n(Port::C);\\n    sensor::color(Port::D);\\n    sensor::reflection(Port::E);\\n}";\n        let py = compile(source).unwrap();\n        assert!(py.contains("distance_sensor.distance(port.B)"));\n        assert!(py.contains("force_sensor.force(port.C)"));\n        assert!(py.contains("color_sensor.color(port.D)"));\n        assert!(py.contains("color_sensor.reflection(port.E)"));\n    }\n\n    #[test]\n    fn rejects_invalid_motor_speed() {
+    fn compiles_sensor_reads_for_all_supported_sensor_families() {
+        let source = "fn main() {\\n    sensor::distance_mm(Port::B);\\n    sensor::force_n(Port::C);\\n    sensor::color(Port::D);\\n    sensor::reflection(Port::E);\\n}";
+        let py = compile(source).unwrap();
+        assert!(py.contains("distance_sensor.distance(port.B)"));
+        assert!(py.contains("force_sensor.force(port.C)"));
+        assert!(py.contains("color_sensor.color(port.D)"));
+        assert!(py.contains("color_sensor.reflection(port.E)"));
+    }
+
+    #[test]
+    fn rejects_invalid_motor_speed() {
         let error = compile("fn main() {\n    motor::run(Port::A, 150);\n}").unwrap_err();
         assert!(error.message.contains("between -100 and 100"));
     }
