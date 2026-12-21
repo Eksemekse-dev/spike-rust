@@ -147,6 +147,11 @@ fn workspace_write_file(app: AppHandle, path: String, content: String) -> Result
     if !canonical_parent.starts_with(&canonical_root) {
         return Err("Zapis poza workspace jest zabroniony.".into());
     }
+    if let Ok(metadata) = fs::symlink_metadata(&target) {
+        if metadata.file_type().is_symlink() {
+            return Err("Zapis do dowiązania symbolicznego jest zabroniony.".into());
+        }
+    }
     fs::write(&target, content)
         .map_err(|error| format!("Nie można zapisać pliku {path}: {error}"))
 }
@@ -156,6 +161,13 @@ fn workspace_create_entry(app: AppHandle, path: String, is_dir: bool) -> Result<
     let root = workspace_root(&app)?;
     let target = workspace_path(&root, &path)?;
     if is_dir {
+        let parent = target.parent().ok_or_else(|| "Nieprawidłowa ścieżka folderu.".to_string())?;
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
+        let canonical_parent = parent.canonicalize().map_err(|error| error.to_string())?;
+        if !canonical_parent.starts_with(&canonical_root) {
+            return Err("Utworzenie folderu poza workspace jest zabronione.".into());
+        }
         fs::create_dir(&target)
             .map_err(|error| format!("Nie można utworzyć folderu {path}: {error}"))?;
     } else {
