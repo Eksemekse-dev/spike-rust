@@ -7,7 +7,7 @@ use btleplug::platform::{Manager, Peripheral};
 use futures::StreamExt;
 use serde::Serialize;
 use std::{collections::HashMap, sync::Mutex, time::Duration};
-use tauri::State;
+use tauri::{Emitter, State};
 use uuid::Uuid;
 
 #[derive(Debug, Serialize)]
@@ -138,7 +138,7 @@ async fn scan_hubs(state: State<'_, AppState>) -> Result<Vec<HubDevice>, String>
 }
 
 #[tauri::command]
-async fn connect_hub(state: State<'_, AppState>, id: String) -> Result<HubInfoDto, String> {
+async fn connect_hub(app: tauri::AppHandle, state: State<'_, AppState>, id: String) -> Result<HubInfoDto, String> {
     let peripheral = state.discovered
         .lock()
         .map_err(|_| "Stan skanowania BLE jest niedostępny.".to_string())?
@@ -210,6 +210,25 @@ async fn connect_hub(state: State<'_, AppState>, id: String) -> Result<HubInfoDt
 
     *state.connected.lock()
         .map_err(|_| "Stan połączenia BLE jest niedostępny.".to_string())? = Some(peripheral);
+
+    tokio::spawn(async move {
+        let mut assembler = spike_prime_protocol::FrameAssembler::default();
+        while let Some(notification) = notifications.next().await {
+            if notification.uuid != tx_uuid {
+                continue;
+            }
+            for frame in assembler.feed(&notification.value) {
+                if let Ok(payload) = frame {
+                    if payload.first() == Some(&spike_prime_protocol::MSG_CONSOLE_NOTIFICATION) {
+                        let text_bytes = payload[1..].split(|byte| *byte == 0).next().unwrap_or(&[]);
+                        let line = String::from_utf8_lossy(text_bytes).to_string();
+                        let _ = app.emit("hub-console-log", line);
+                    }
+                }
+            }
+        }
+        let _ = app.emit("hub-console-log", "[BLE] Strumień powiadomień został zakończony.");
+    });
 
     Ok(response.into())
 }
