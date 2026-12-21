@@ -30,6 +30,7 @@ pub enum ProtocolError {
     FrameTooLarge,
     PrioritySyncError,
     InvalidProgramSlot(u8),
+    InvalidProgramAction(u8),
     InvalidFileName,
     InvalidChunkSize,
     ChunkTooLarge,
@@ -47,6 +48,7 @@ impl fmt::Display for ProtocolError {
             Self::FrameTooLarge => write!(f, "SPIKE frame exceeded the configured buffer limit"),
             Self::PrioritySyncError => write!(f, "unexpected high-priority start delimiter"),
             Self::InvalidProgramSlot(v) => write!(f, "invalid SPIKE program slot: {v}"),
+            Self::InvalidProgramAction(v) => write!(f, "invalid SPIKE program action: {v}"),
             Self::InvalidFileName => write!(f, "file name must be 1..31 UTF-8 bytes and contain no NUL"),
             Self::InvalidChunkSize => write!(f, "SPIKE maximum chunk size must be at least four bytes"),
             Self::ChunkTooLarge => write!(f, "transfer chunk exceeds the uint16 payload length"),
@@ -267,7 +269,7 @@ pub fn build_upload_plan(
 pub fn program_flow_payload(action: u8, slot: u8) -> Result<Vec<u8>, ProtocolError> {
     if slot >= 20 { return Err(ProtocolError::InvalidProgramSlot(slot)); }
     if action != PROGRAM_ACTION_START && action != PROGRAM_ACTION_STOP {
-        return Err(ProtocolError::InvalidCodeWord(action));
+        return Err(ProtocolError::InvalidProgramAction(action));
     }
     Ok(vec![MSG_PROGRAM_FLOW_REQUEST, action, slot])
 }
@@ -427,6 +429,11 @@ mod tests {
     fn program_flow_payload_checks_slot() {
         assert_eq!(program_flow_payload(PROGRAM_ACTION_START, 4).unwrap(), [MSG_PROGRAM_FLOW_REQUEST, 0, 4]);
         assert_eq!(program_flow_payload(PROGRAM_ACTION_STOP, 20), Err(ProtocolError::InvalidProgramSlot(20)));
+    }
+
+    #[test]
+    fn program_flow_payload_rejects_unknown_action() {
+        assert_eq!(program_flow_payload(2, 0), Err(ProtocolError::InvalidProgramAction(2)));
     }
 
     #[test]
