@@ -11,6 +11,10 @@ The large hub runs LEGO's MicroPython-based operating environment and exposes si
 - `hub::log("text");`
 - `motor::run(Port::A, 50);`
 - `motor::stop(Port::A);`
+- `sensor::distance_mm(Port::B);`
+- `sensor::force_n(Port::C);`
+- `sensor::color(Port::D);`
+- `sensor::reflection(Port::E);
 - `light::write("TEXT");`
 - `sleep_ms(250);`
 
