@@ -30,7 +30,7 @@ pub fn compile(source: &str) -> Result<String, CompileError> {
     let mut saw_main = false;
     let mut in_main = false;
     let mut output = String::from(
-        "import runloop\nimport motor\nfrom hub import port, light_matrix\n\nasync def main():\n",
+        "import runloop\nimport motor\nimport color_sensor\nimport distance_sensor\nimport force_sensor\nfrom hub import port, light_matrix\n\nasync def main():\n",
     );
     let mut statements = 0usize;
 
@@ -73,6 +73,18 @@ pub fn compile(source: &str) -> Result<String, CompileError> {
         } else if let Some(args) = call_args(line, "motor::stop") {
             let port = parse_port(args.trim()).ok_or_else(|| err(line_no, "motor::stop expects Port::A through Port::F"))?;
             writeln!(output, "    motor.stop(port.{port})").unwrap();
+        } else if let Some(args) = call_args(line, "sensor::distance_mm") {
+            let port = parse_port(args).ok_or_else(|| err(line_no, "sensor::distance_mm expects Port::A through Port::F"))?;
+            writeln!(output, "    print(distance_sensor.distance(port.{port}))").unwrap();
+        } else if let Some(args) = call_args(line, "sensor::force_n") {
+            let port = parse_port(args).ok_or_else(|| err(line_no, "sensor::force_n expects Port::A through Port::F"))?;
+            writeln!(output, "    print(force_sensor.force(port.{port}))").unwrap();
+        } else if let Some(args) = call_args(line, "sensor::color") {
+            let port = parse_port(args).ok_or_else(|| err(line_no, "sensor::color expects Port::A through Port::F"))?;
+            writeln!(output, "    print(color_sensor.color(port.{port}))").unwrap();
+        } else if let Some(args) = call_args(line, "sensor::reflection") {
+            let port = parse_port(args).ok_or_else(|| err(line_no, "sensor::reflection expects Port::A through Port::F"))?;
+            writeln!(output, "    print(color_sensor.reflection(port.{port}))").unwrap();
         } else if let Some(value) = call_arg(line, "light::write") {
             let text = parse_string(value).ok_or_else(|| err(line_no, "light::write expects one string literal"))?;
             writeln!(output, "    await light_matrix.write({})", py_string(&text)).unwrap();
@@ -83,7 +95,7 @@ pub fn compile(source: &str) -> Result<String, CompileError> {
             }
             writeln!(output, "    await runloop.sleep_ms({ms})").unwrap();
         } else {
-            return Err(err(line_no, "unsupported statement; supported: hub::log, motor::run, motor::stop, light::write, sleep_ms"));
+            return Err(err(line_no, "unsupported statement; supported: hub::log, motor::run, motor::stop, sensor::distance_mm, sensor::force_n, sensor::color, sensor::reflection, light::write, sleep_ms"));
         }
         statements += 1;
     }
@@ -185,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_motor_speed() {
+    fn compiles_sensor_reads_for_all_supported_sensor_families() {\n        let source = "fn main() {\\n    sensor::distance_mm(Port::B);\\n    sensor::force_n(Port::C);\\n    sensor::color(Port::D);\\n    sensor::reflection(Port::E);\\n}";\n        let py = compile(source).unwrap();\n        assert!(py.contains("distance_sensor.distance(port.B)"));\n        assert!(py.contains("force_sensor.force(port.C)"));\n        assert!(py.contains("color_sensor.color(port.D)"));\n        assert!(py.contains("color_sensor.reflection(port.E)"));\n    }\n\n    #[test]\n    fn rejects_invalid_motor_speed() {
         let error = compile("fn main() {\n    motor::run(Port::A, 150);\n}").unwrap_err();
         assert!(error.message.contains("between -100 and 100"));
     }
