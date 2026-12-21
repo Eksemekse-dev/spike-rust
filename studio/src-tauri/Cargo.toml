@@ -10,3 +10,9 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+spike-prime-protocol = { path = "../../crates/spike-prime-protocol" }
+btleplug = "0.11"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["time"] }
+uuid = "1"
