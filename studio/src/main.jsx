@@ -54,10 +54,29 @@ function App() {
 
   useEffect(() => {
     let unlisten;
+    const stops = [];
     listen("hub-console-log", (event) => {
       setLogs((old) => [...old, { text: String(event.payload), kind: "info" }]);
-    }).then((stop) => { unlisten = stop; });
-    return () => { if (unlisten) unlisten(); };
+    }).then((stop) => stops.push(stop));
+    listen("hub-upload-progress", (event) => {
+      const progress = event.payload;
+      setLogs((old) => [...old, {
+        text: `Upload: ${progress.sent_chunks}/${progress.total_chunks} chunków · ${progress.sent_bytes}/${progress.total_bytes} B`,
+        kind: "info"
+      }]);
+    }).then((stop) => stops.push(stop));
+    listen("hub-upload-finished", (event) => {
+      const result = event.payload;
+      setLogs((old) => [...old, {
+        text: `Wysłano ${result.filename} do slotu ${result.slot} (${result.bytes_uploaded} B, ${result.chunks_uploaded} chunków)${result.started ? " i uruchomiono" : ""}.`,
+        kind: "success"
+      }]);
+    }).then((stop) => stops.push(stop));
+    listen("hub-program-flow", (event) => {
+      const action = Number(event.payload) === 0 ? "start" : "stop";
+      setLogs((old) => [...old, { text: `Hub zgłosił: program ${action}.`, kind: "info" }]);
+    }).then((stop) => stops.push(stop));
+    return () => { stops.forEach((stop) => stop()); };
   }, []);
 
   const addLog = (text, kind = "info") =>
@@ -192,7 +211,7 @@ function App() {
             <div className="console">
               {tab === "problems" ? <div className="empty-state">Brak zgłoszonych problemów.</div> :
                 logs.map((log, i) => <div className={`log-line ${log.kind}`} key={i}><span className="log-prefix">{log.kind === "success" ? "✓" : log.kind === "warn" ? "!" : "›"}</span>{log.text}</div>)}
-              {tab === "logs" && <div className="empty-state">Wiadomości ConsoleNotification z huba będą wyświetlane tutaj po handshake BLE.</div>}
+              {tab === "logs" && <div className="empty-state">ConsoleNotification, status programu i postęp uploadu pojawiają się tutaj po połączeniu BLE.</div>}
             </div>
           </div>
           <footer className="statusbar"><div><span className="dot green"/> Gotowy</div><div>Ln {lineCount}, Col 1 <span className="status-sep"/> UTF-8 <span className="status-sep"/> Rust</div></footer>
