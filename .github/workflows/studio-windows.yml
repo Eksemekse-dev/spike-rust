@@ -37,6 +37,12 @@ jobs:
       - name: Test SPIKE Prime protocol crate
         working-directory: .
         run: cargo test --manifest-path crates/spike-prime-protocol/Cargo.toml
+      - name: Test SpikeRust source compiler
+        working-directory: .
+        run: cargo test --manifest-path crates/spike-rust-compiler/Cargo.toml
+      - name: Test portable runtime core
+        working-directory: .
+        run: cargo test --manifest-path firmware/runtime-core/Cargo.toml
       - name: Check native Windows backend
         run: cargo check --manifest-path src-tauri/Cargo.toml
       - name: Build frontend
