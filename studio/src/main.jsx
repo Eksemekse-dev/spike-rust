@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import Editor from "@monaco-editor/react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   Activity, Bluetooth, Cable, ChevronDown, CircleHelp, Code2, Cpu,
   FileCode2, Folder, Play, Plus, Radio, Rocket, Settings2, Terminal,
@@ -50,6 +51,14 @@ function App() {
     { kind: "muted", text: "USB: niepodłączono  ·  BLE: niepodłączono" }
   ]);
   const lineCount = useMemo(() => code.split("\n").length, [code]);
+
+  useEffect(() => {
+    let unlisten;
+    listen("hub-console-log", (event) => {
+      setLogs((old) => [...old, { text: String(event.payload), kind: "info" }]);
+    }).then((stop) => { unlisten = stop; });
+    return () => { if (unlisten) unlisten(); };
+  }, []);
 
   const addLog = (text, kind = "info") =>
     setLogs((old) => [...old, { text, kind }]);
@@ -183,7 +192,7 @@ function App() {
             <div className="console">
               {tab === "problems" ? <div className="empty-state">Brak zgłoszonych problemów.</div> :
                 logs.map((log, i) => <div className={`log-line ${log.kind}`} key={i}><span className="log-prefix">{log.kind === "success" ? "✓" : log.kind === "warn" ? "!" : "›"}</span>{log.text}</div>)}
-              {tab === "logs" && <div className="empty-state">Połączenie BLE działa; strumieniowanie logów runtime nie jest jeszcze podłączone.</div>}
+              {tab === "logs" && <div className="empty-state">Wiadomości ConsoleNotification z huba będą wyświetlane tutaj po handshake BLE.</div>}
             </div>
           </div>
           <footer className="statusbar"><div><span className="dot green"/> Gotowy</div><div>Ln {lineCount}, Col 1 <span className="status-sep"/> UTF-8 <span className="status-sep"/> Rust</div></footer>
