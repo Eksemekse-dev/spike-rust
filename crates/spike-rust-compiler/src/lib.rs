@@ -198,7 +198,12 @@ mod tests {
 
     #[test]
     fn compiles_sensor_reads_for_all_supported_sensor_families() {
-        let source = "fn main() {\\n    sensor::distance_mm(Port::B);\\n    sensor::force_n(Port::C);\\n    sensor::color(Port::D);\\n    sensor::reflection(Port::E);\\n}";
+        let source = r#"fn main() {
+    sensor::distance_mm(Port::B);
+    sensor::force_n(Port::C);
+    sensor::color(Port::D);
+    sensor::reflection(Port::E);
+}"#;
         let py = compile(source).unwrap();
         assert!(py.contains("distance_sensor.distance(port.B)"));
         assert!(py.contains("force_sensor.force(port.C)"));
