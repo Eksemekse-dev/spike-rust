@@ -4,13 +4,13 @@ Windows desktop IDE for the `Eksemekse-dev/spike-rust` project.
 
 ## Current status
 
-The app contains a React/Monaco editing workspace and a Tauri native backend. The backend implements Windows BLE discovery filtered by the public SPIKE Prime GATT service UUID, connection to a selected hub, GATT characteristic discovery, TX notification subscription, and the initial InfoRequest/InfoResponse handshake. The UI can list matching devices, connect, display firmware version and negotiated packet/chunk limits, and disconnect.
+The app contains a React/Monaco editing workspace and a Tauri native backend. The backend implements Windows BLE discovery, GATT connection, TX notification subscription, and the initial InfoRequest/InfoResponse handshake. It forwards console and program-flow notifications to the Studio event bus.
 
-After the handshake, a background reader forwards SPIKE ConsoleNotification text to the Studio event log. Sensor/device telemetry is not decoded yet.
+The native upload API implements the acknowledged BLE sequence: clear a slot, start file upload, transfer chunks with running CRC-32 and wait for each response, then optionally start the selected slot. Writes are packetized using the negotiated BLE packet size. Upload progress and completion are emitted to the UI.
 
-The independent Rust protocol crate implements SPIKE frame encoding/decoding, incremental frame assembly, packet splitting, InfoRequest creation, InfoResponse parsing, CRC-32, StartFileUploadRequest/TransferChunkRequest payload construction, upload chunk planning, and ProgramFlowRequest payload creation.
+The upload API accepts bytes that are already executable by the hub. It does not compile Rust source. The editor's Compile and Upload buttons are still placeholders until the Rust target compiler and hub runtime exist.
 
-**Important boundary:** BLE connection, handshake, and console-notification forwarding are implemented in code but have not yet been validated against a physical SPIKE Prime hub. The upload payload planner is tested, but the BLE upload transaction and program execution are not implemented. Rust-to-hub compilation, USB DFU, target-specific firmware, and firmware installation are also not implemented.
+**Validation boundary:** BLE connection and upload code have not yet been validated against a physical SPIKE Prime hub. No custom firmware image is flashable or available. The hub's exact board revision, memory map, linker setup, and bootloader compatibility still require verification.
 
 ## Development
 
@@ -31,8 +31,6 @@ npm run tauri build
 ## Architecture
 
 - `src/`: React + Monaco editor UI.
-- `src-tauri/`: native Windows host integration and BLE discovery/connection.
-- `../../crates/spike-prime-protocol/`: independent protocol codec, frame handling, and upload payload planning.
+- `src-tauri/`: native Windows host integration, BLE connection, request routing, and program upload.
+- `../../crates/spike-prime-protocol/`: independent protocol codec, frame handling, CRC-32, and upload payload planning.
 - `../firmware/`: firmware architecture plan; not a flashable image.
-
-Do not flash firmware built for another hub revision. The firmware/target compatibility checks belong in the native backend before enabling deployment.
