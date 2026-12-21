@@ -10,36 +10,17 @@ import {
 } from "lucide-react";
 import "./style.css";
 
-const starter = `// SpikeRust — pierwszy program
-// API jest przykładowe; zostanie dopasowane do spike-rust runtime.
-
-use spike_rust::prelude::*;
-
-#[main]
-async fn main() -> Result<()> {
-    let mut motor = Motor::new(Port::A);
-
-    // Uruchom silnik na 1 sekundę
-    motor.run_for(Duration::from_secs(1), 50).await?;
-
-    // Reaguj na wykrycie zielonego koloru
-    let color = ColorSensor::new(Port::B);
-    let light = Light::new(Port::C);
-
-    loop {
-        if color.detected() == Color::Green {
-            light.on(Color::Green);
-            log!("Wykryto zielony!");
-        } else {
-            light.off();
-        }
-        sleep(Duration::from_millis(50)).await;
-    }
-}
-`;
+const starter = `// SpikeRust — składnia obsługiwana przez kompilator
+fn main() {
+    hub::log("SpikeRust start");
+    motor::run(Port::A, 50);
+    sleep_ms(1000);
+    motor::stop(Port::A);
+    light::write("SPIKE");
+}`;
 
 function App() {
-  const [code, setCode] = useState(starter);
+  const [code, setCode] = useState(starter);\n  const [generatedProgram, setGeneratedProgram] = useState("");\n  const [compiling, setCompiling] = useState(false);\n  const [uploading, setUploading] = useState(false);
   const [activeFile, setActiveFile] = useState("main.rs");
   const [tab, setTab] = useState("terminal");
   const [hubs, setHubs] = useState([]);
@@ -121,6 +102,43 @@ function App() {
     }
   };
 
+  const compileProgram = async () => {
+    setCompiling(true);
+    try {
+      const output = await invoke("compile_source", { source: code });
+      setGeneratedProgram(output);
+      addLog("Kompilacja zakończona. Wygenerowano program MicroPython dla dużego SPIKE Prime Huba.", "success");
+      return output;
+    } catch (error) {
+      addLog(`Błąd kompilacji: ${String(error)}`, "warn");
+      throw error;
+    } finally {
+      setCompiling(false);
+    }
+  };
+
+  const uploadProgram = async () => {
+    if (!connectedHub) {
+      addLog("Najpierw połącz duży SPIKE Prime Hub przez BLE.", "warn");
+      return;
+    }
+    setUploading(true);
+    try {
+      const output = generatedProgram || await compileProgram();
+      const bytes = Array.from(new TextEncoder().encode(output));
+      await invoke("upload_program", {
+        filename: "main.py",
+        slot: 0,
+        program: bytes,
+        startAfterUpload: true
+      });
+    } catch (error) {
+      addLog(`Upload nie powiódł się: ${String(error)}`, "warn");
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const saveFile = () => {
     const blob = new Blob([code], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -174,8 +192,8 @@ function App() {
             <div className="editor-actions">
               <span className="language-label">Rust</span>
               <button className="toolbar-button" onClick={saveFile}>Zapisz <span className="shortcut">Ctrl S</span></button>
-              <button className="run-button" onClick={() => addLog("Kompilowanie jest wyłączone do czasu konfiguracji targetu i toolchain spike-rust.", "warn")}><Play size={14} fill="currentColor"/> Kompiluj</button>
-              <button className="deploy-button" onClick={() => addLog("Wgrywanie programu wymaga działającego transportu USB i protokołu firmware.", "warn")}><Upload size={14}/> Wgraj na hub</button>
+              <button className="run-button" onClick={compileProgram} disabled={compiling}><Play size={14} fill="currentColor"/> {compiling ? "Kompiluję…" : "Kompiluj"}</button>
+              <button className="deploy-button" onClick={uploadProgram} disabled={uploading || !connectedHub}><Upload size={14}/> {uploading ? "Wgrywam…" : "Wgraj na hub"}</button>
             </div>
           </div>
           <div className="editor-wrap">
