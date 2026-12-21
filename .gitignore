@@ -9,3 +9,4 @@ studio/package-lock.json
 *.bin
 *.dfu
 .DS_Store
+**/target-*/

@@ -1,16 +1,29 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import Editor from "@monaco-editor/react";
+import * as monaco from "monaco-editor/esm/vs/editor/editor.api";
+import "monaco-editor/esm/vs/basic-languages/rust/rust.contribution";
+import editorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
+import Editor, { loader } from "@monaco-editor/react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   Activity, Bluetooth, Cable, ChevronDown, CircleHelp, Code2, Cpu,
   Download, FileCode2, Folder, HardDriveUpload, Play, Plus, Radio,
-  Settings2, Terminal, Upload, Usb, Zap
+  Square, Terminal, Upload, Usb, Zap
 } from "lucide-react";
 import "./style.css";
 
-const starter = `// SpikeRust — natywny kod maszynowy SPRB (STM32F413 Cortex-M4F, bez MicroPythona)
+self.MonacoEnvironment = {
+  getWorker() {
+    return new editorWorker();
+  }
+};
+loader.config({ monaco });
+
+const TEMPLATES = [
+  {
+    name: "Heartbeat & Matryca 5x5",
+    code: `// SpikeRust — natywny kod maszynowy SPRB (STM32F413 Cortex-M4F, bez MicroPythona)
 fn main() {
     hub::log("SpikeRust Native Boot!");
     light::write("RUST");
@@ -25,9 +38,12 @@ fn main() {
     }
     motor::stop(Port::A);
     light::clear();
-}`;
-
-const EXAMPLE_MOTOR_PATROL = `// Przykład: Patrol z czujnikiem siły i diodami 5x5
+}
+`
+  },
+  {
+    name: "Patrol z czujnikiem siły",
+    code: `// Przykład: Patrol z czujnikiem siły i diodami 5x5
 fn main() {
     hub::log("Start patrolu SpikeRust");
     motor::run(Port::A, 50);
@@ -46,10 +62,30 @@ fn main() {
     }
     motor::stop(Port::A);
     motor::stop(Port::B);
-}`;
+}
+`
+  },
+  {
+    name: "Test silników A+B",
+    code: `// Test natywnego sterowania silnikami A i B (STM32 TIM1 PWM)
+fn main() {
+    hub::log("Test silnikow A i B");
+    light::pixel(0, 0, 10);
+    light::pixel(4, 0, 10);
+    motor::run(Port::A, 75);
+    motor::run(Port::B, -75);
+    sleep_ms(1000);
+    motor::stop(Port::A);
+    motor::stop(Port::B);
+    light::clear();
+}
+`
+  }
+];
 
 function App() {
-  const [code, setCode] = useState(starter);
+  const [templateIdx, setTemplateIdx] = useState(0);
+  const [code, setCode] = useState(TEMPLATES[0].code);
   const [compiled, setCompiled] = useState(null);
   const [compiling, setCompiling] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -64,10 +100,12 @@ function App() {
   const [scanning, setScanning] = useState(false);
   const [scanningUsb, setScanningUsb] = useState(false);
   const [connectedHub, setConnectedHub] = useState(null);
+  const [problems, setProblems] = useState([]);
   const [logs, setLogs] = useState([
-    { kind: "muted", text: "SpikeRust Studio 0.2.0 — natywny kompilator SPRB i flasher USB DFU (bez MicroPythona)" },
-    { kind: "info", text: "Edytor gotowy. Wbudowany firmware ARM Cortex-M4F czeka na wgranie." }
+    { kind: "muted", scope: "ide", text: "SpikeRust Studio 0.2.0 — natywny kompilator SPRB i flasher USB DFU (bez MicroPythona)" },
+    { kind: "info", scope: "ide", text: "Edytor gotowy. Podłącz hub w trybie DFU (przytrzymaj Bluetooth + podłącz USB) i kliknij „Wykryj USB / DFU”." }
   ]);
+  const saveRef = useRef(null);
 
   const lineCount = useMemo(() => code.split("\n").length, [code]);
   const selectedUsb = useMemo(
@@ -75,163 +113,96 @@ function App() {
     [usbHubs, selectedUsbId]
   );
 
-  const addLog = (text, kind = "info") =>
-    setLogs((old) => [...old, { text, kind }]);
+  const addLog = (text, kind = "info", scope = "ide") =>
+    setLogs((old) => [...old, { text, kind, scope }]);
+
+  const addProblem = (source, message) =>
+    setProblems((old) => [...old, { source, message }]);
 
   useEffect(() => {
     invoke("get_embedded_firmware_info")
-      .then((info) => {
-        setFwInfo(info);
-        addLog(
-          `Wbudowany firmware: ${info.name} (${info.arch}, ${info.bin_bytes} B @ ${info.flash_address}, CRC ${info.crc32}).`,
-          "success"
-        );
-      })
-      .catch((e) => addLog(`Błąd odczytu wbudowanego firmware: ${String(e)}`, "warn"));
+      .then((info) => setFwInfo(info))
+      .catch((e) => addLog(`Błąd odczytu info firmware: ${String(e)}`, "warn", "ide"));
 
     const stops = [];
-    listen("hub-console-log", (event) => {
-      setLogs((old) => [...old, { text: String(event.payload), kind: "info" }]);
-    }).then((stop) => stops.push(stop));
-
+    listen("hub-console-log", (event) => addLog(String(event.payload), "muted", "hub"))
+      .then((stop) => stops.push(stop));
     listen("hub-upload-progress", (event) => {
-      const progress = event.payload;
-      setLogs((old) => [
-        ...old,
-        {
-          text: `Upload BLE: ${progress.sent_chunks}/${progress.total_chunks} chunków · ${progress.sent_bytes}/${progress.total_bytes} B`,
-          kind: "info"
-        }
-      ]);
+      const p = event.payload;
+      addLog(`[BLE ${p.sent_chunks}/${p.total_chunks}] ${p.sent_bytes}/${p.total_bytes} B`, "info", "hub");
     }).then((stop) => stops.push(stop));
-
     listen("hub-upload-finished", (event) => {
       const result = event.payload;
-      setLogs((old) => [
-        ...old,
-        {
-          text: `Wysłano natywną binarkę ${result.filename} do slotu ${result.slot} (${result.bytes_uploaded} B)${result.started ? " i uruchomiono" : ""}.`,
-          kind: "success"
-        }
-      ]);
+      addLog(
+        `Wgrano ${result.filename} do slotu ${result.slot} (${result.bytes_uploaded} B)${result.started ? " i uruchomiono" : ""}.`,
+        "success",
+        "hub"
+      );
     }).then((stop) => stops.push(stop));
-
     listen("hub-flash-progress", (event) => {
       const ev = event.payload;
       setFlashProgress(ev);
       if (ev.stage === "erase" || ev.stage === "manifest" || ev.current === ev.total) {
-        setLogs((old) => [...old, { text: `[DFU] ${ev.message}`, kind: "info" }]);
+        addLog(`[DFU] ${ev.message}`, "info", "hub");
       }
     }).then((stop) => stops.push(stop));
-
     listen("hub-program-flow", (event) => {
-      const action = Number(event.payload) === 0 ? "start" : "stop";
-      setLogs((old) => [...old, { text: `Hub zgłosił: program ${action}.`, kind: "info" }]);
+      const action = Number(event.payload) === 0 ? "uruchomiony" : "zatrzymany";
+      addLog(`[BLE] Hub zgłosił: program ${action}.`, "info", "hub");
     }).then((stop) => stops.push(stop));
 
-    return () => { stops.forEach((stop) => stop()); };
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        saveRef.current?.();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      stops.forEach((stop) => stop());
+    };
   }, []);
+
+  const loadTemplate = (idx) => {
+    const nextIdx = idx % TEMPLATES.length;
+    const t = TEMPLATES[nextIdx];
+    setTemplateIdx(nextIdx);
+    setCode(t.code);
+    setCompiled(null);
+    setActiveFile("main.rs");
+    addLog(`Załadowano szablon: ${t.name}`, "info", "ide");
+  };
 
   const scanUsbDevices = async () => {
     setScanningUsb(true);
-    addLog("Skanowanie portów USB pod kątem LEGO SPIKE Prime (DFU 0694:0008 / Normal 0694:0009)…");
+    addLog("Skanowanie USB pod kątem LEGO SPIKE Prime (DFU 0694:0008 / STM32 0483:DF11)…", "info", "hub");
     try {
       const list = await invoke("scan_usb_devices");
       setUsbHubs(list);
       if (list.length === 0) {
-        addLog("Nie wykryto huba LEGO na USB. Przytrzymaj przycisk Bluetooth podczas podłączania USB, aby wejść w tryb DFU.", "warn");
+        addLog("Nie wykryto huba LEGO na USB. Odłącz USB, wyłącz hub, przytrzymaj przycisk Bluetooth i podłącz USB aż dioda zamiga kolorowo.", "warn", "hub");
       } else {
         const ready = list.find((d) => d.dfu_ready) || list[0];
         setSelectedUsbId(ready.id);
         list.forEach((d) => {
-          addLog(`USB ${d.vendor_id.toString(16).padStart(4, "0")}:${d.product_id.toString(16).padStart(4, "0")} — ${d.name} [${d.mode}]. ${d.hint}`, d.dfu_ready ? "success" : "warn");
+          addLog(
+            `USB ${d.vendor_id.toString(16).padStart(4, "0")}:${d.product_id.toString(16).padStart(4, "0")} (rev 0x${d.bcd_device.toString(16).padStart(4, "0")}, BL ${d.bootloader_kb} KB @ ${d.firmware_base}) — ${d.name} [${d.mode}]. ${d.hint}`,
+            d.dfu_ready && d.winusb_ok ? "success" : "warn",
+            "hub"
+          );
+          if (d.dfu_ready && !d.winusb_ok) {
+            addProblem("Sterownik USB Windows", d.hint);
+          }
         });
       }
     } catch (error) {
-      addLog(String(error), "warn");
+      const msg = String(error);
+      addLog(`Błąd skanowania USB: ${msg}`, "warn", "hub");
+      addProblem("USB", msg);
     } finally {
       setScanningUsb(false);
-    }
-  };
-
-  const flashFirmware = async () => {
-    setFlashing(true);
-    setFlashProgress({ stage: "init", current: 0, total: 100, message: "Otwieranie urządzenia USB DFU…" });
-    addLog("Rozpoczynanie wgrywania wbudowanego natywnego firmware SpikeRust (STM32F413 @ 0x08008000)…");
-    try {
-      const bytes = await invoke("flash_embedded_firmware", {
-        deviceId: selectedUsb?.dfu_ready ? selectedUsb.id : null
-      });
-      addLog(`Sukces! Wgrano ${bytes} B natywnego firmware SpikeRust na hub SPIKE Prime.`, "success");
-    } catch (error) {
-      addLog(`Błąd wgrywania firmware DFU: ${String(error)}`, "warn");
-    } finally {
-      setFlashing(false);
-    }
-  };
-
-  const flashProgramUsb = async () => {
-    setFlashing(true);
-    try {
-      const res = compiled || await compileProgram();
-      addLog(`Wgrywanie natywnego programu main.sprb (${res.size_bytes} B) do sektora 0x080E0000 przez USB DFU…`);
-      const bytes = await invoke("flash_user_program_usb", {
-        deviceId: selectedUsb?.dfu_ready ? selectedUsb.id : null,
-        program: res.binary
-      });
-      addLog(`Wgrano natywny program użytkownika (${bytes} B) do pamięci Flash huba!`, "success");
-    } catch (error) {
-      addLog(`Wgrywanie programu USB nie powiodło się: ${String(error)}`, "warn");
-    } finally {
-      setFlashing(false);
-    }
-  };
-
-  const exportFirmware = async () => {
-    try {
-      const path = await invoke("export_embedded_dfu", { filename: "spikerust-hub.dfu" });
-      addLog(`Zapisano obraz firmware DfuSe na dysku: ${path}`, "success");
-    } catch (error) {
-      addLog(`Nie udało się wyeksportować DFU: ${String(error)}`, "warn");
-    }
-  };
-
-  const scanHubs = async () => {
-    setScanning(true);
-    addLog("Skanowanie BLE w poszukiwaniu SPIKE Prime…");
-    try {
-      const devices = await invoke("scan_hubs");
-      setHubs(devices);
-      if (devices.length === 0) {
-        addLog("Nie znaleziono huba BLE. Sprawdź Bluetooth lub użyj USB DFU.", "warn");
-      } else {
-        addLog(`Wykryto ${devices.length} hub(y) BLE SPIKE Prime.`, "success");
-      }
-    } catch (error) {
-      addLog(String(error), "warn");
-    } finally {
-      setScanning(false);
-    }
-  };
-
-  const connectHub = async (hub) => {
-    addLog(`Łączenie BLE z ${hub.name}…`);
-    try {
-      const info = await invoke("connect_hub", { id: hub.id });
-      setConnectedHub(hub);
-      addLog(`Połączono z ${hub.name}. Firmware ${info.firmware_major}.${info.firmware_minor}.${info.firmware_build}; max chunk ${info.max_chunk_size} B.`, "success");
-    } catch (error) {
-      addLog(String(error), "warn");
-    }
-  };
-
-  const disconnectHub = async () => {
-    try {
-      await invoke("disconnect_hub");
-      setConnectedHub(null);
-      addLog("Rozłączono hub BLE.", "success");
-    } catch (error) {
-      addLog(String(error), "warn");
     }
   };
 
@@ -241,21 +212,121 @@ function App() {
       const res = await invoke("compile_source", { source: code });
       setCompiled(res);
       addLog(
-        `Skompilowano natywnie do SPRB: ${res.size_bytes} B (${res.instruction_count} instrukcji, stałe ${res.const_pool_bytes} B, CRC 0x${res.crc32.toString(16).toUpperCase().padStart(8, "0")}). Zero MicroPythona!`,
-        "success"
+        `Skompilowano natywny plik SPRB: ${res.size_bytes} B (${res.instruction_count} instrukcji maszynowych, pula stałych ${res.const_pool_bytes} B, CRC32 0x${res.crc32.toString(16).padStart(8, "0")}).`,
+        "success",
+        "ide"
       );
       return res;
     } catch (error) {
-      addLog(`Błąd kompilacji: ${String(error)}`, "warn");
+      const msg = String(error);
+      addLog(`Błąd kompilacji SpikeRust: ${msg}`, "warn", "ide");
+      addProblem("Kompilator SPRB", msg);
       throw error;
     } finally {
       setCompiling(false);
     }
   };
 
+  const flashFirmware = async () => {
+    setFlashing(true);
+    setFlashProgress({ stage: "erase", current: 0, total: 100, message: "Przygotowanie DFU…" });
+    addLog("Rozpoczynam wgrywanie natywnego firmware spikerust-hub (zgodnego z mboot LEGO) przez USB DFU…", "info", "hub");
+    try {
+      const res = await invoke("flash_embedded_firmware", {
+        deviceId: selectedUsb?.dfu_ready ? selectedUsb.id : null
+      });
+      addLog(
+        `Gotowe! Wgrano ${res.bytes_flashed} B natywnego firmware pod ${res.flash_address}. Hub wykonał reset — środkowy przycisk powinien zaświecić na zielono.`,
+        "success",
+        "hub"
+      );
+      setFlashProgress(null);
+    } catch (error) {
+      const msg = String(error);
+      addLog(`Wgrywanie DFU nie powiodło się: ${msg}`, "warn", "hub");
+      addProblem("USB DFU", msg);
+    } finally {
+      setFlashing(false);
+    }
+  };
+
+  const flashProgramUsb = async () => {
+    setFlashing(true);
+    setFlashProgress({ stage: "erase", current: 0, total: 100, message: "Kompilacja i zapis SPRB do Flash…" });
+    try {
+      const res = compiled || await compileProgram();
+      const bytes = await invoke("flash_user_program_usb", {
+        deviceId: selectedUsb?.dfu_ready ? selectedUsb.id : null,
+        program: res.binary
+      });
+      addLog(`Wgrano natywny program użytkownika (${bytes} B @ 0x08080000) do Flash huba i zrestartowano hub!`, "success", "hub");
+      setFlashProgress(null);
+    } catch (error) {
+      const msg = String(error);
+      addLog(`Wgrywanie programu USB nie powiodło się: ${msg}`, "warn", "hub");
+      addProblem("Program USB DFU", msg);
+    } finally {
+      setFlashing(false);
+    }
+  };
+
+  const exportFirmware = async () => {
+    try {
+      const path = await invoke("export_embedded_dfu", { filename: "spikerust-hub.dfu" });
+      addLog(`Zapisano obraz firmware DfuSe na dysku: ${path}`, "success", "ide");
+    } catch (error) {
+      addLog(`Nie udało się wyeksportować DFU: ${String(error)}`, "warn", "ide");
+    }
+  };
+
+  const scanHubs = async () => {
+    setScanning(true);
+    addLog("Skanowanie BLE w poszukiwaniu SPIKE Prime…", "info", "hub");
+    try {
+      const devices = await invoke("scan_hubs");
+      setHubs(devices);
+      if (devices.length === 0) {
+        addLog("Nie znaleziono huba BLE. Sprawdź Bluetooth lub użyj USB DFU.", "warn", "hub");
+      } else {
+        addLog(`Wykryto ${devices.length} hub(y) BLE SPIKE Prime.`, "success", "hub");
+      }
+    } catch (error) {
+      const msg = String(error);
+      addLog(msg, "warn", "hub");
+      addProblem("BLE", msg);
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const connectHub = async (hub) => {
+    addLog(`Łączenie BLE z ${hub.name}…`, "info", "hub");
+    try {
+      const info = await invoke("connect_hub", { id: hub.id });
+      setConnectedHub(hub);
+      addLog(
+        `Połączono z ${hub.name}. Firmware ${info.firmware_major}.${info.firmware_minor}.${info.firmware_build}; max chunk ${info.max_chunk_size} B.`,
+        "success",
+        "hub"
+      );
+    } catch (error) {
+      addLog(String(error), "warn", "hub");
+    }
+  };
+
+  const disconnectHub = async () => {
+    try {
+      await invoke("disconnect_hub");
+      setConnectedHub(null);
+      addLog("Rozłączono hub BLE.", "success", "hub");
+    } catch (error) {
+      addLog(String(error), "warn", "hub");
+    }
+  };
+
   const uploadProgram = async () => {
     if (!connectedHub) {
-      addLog("Brak połączenia BLE — podłącz hub przez Bluetooth LE lub użyj 'Wgraj przez USB DFU'.", "warn");
+      addLog("Brak połączenia BLE — kliknij „Wykryj huby BLE” po lewej stronie lub wgraj po kablu przez „Wgraj program USB”.", "warn", "hub");
       return;
     }
     setUploading(true);
@@ -268,82 +339,197 @@ function App() {
         startAfterUpload: true
       });
     } catch (error) {
-      addLog(`Upload BLE nie powiódł się: ${String(error)}`, "warn");
+      addLog(`Upload BLE nie powiódł się: ${String(error)}`, "warn", "hub");
     } finally {
       setUploading(false);
+    }
+  };
+
+  const controlProgram = async (start) => {
+    if (!connectedHub) {
+      addLog("Najpierw połącz hub przez Bluetooth LE.", "warn", "hub");
+      return;
+    }
+    try {
+      await invoke("control_program", { slot: 0, start });
+      addLog(start ? "[BLE] Wysłano polecenie START slotu 0." : "[BLE] Wysłano polecenie STOP slotu 0.", "success", "hub");
+    } catch (error) {
+      addLog(`Błąd sterowania programem BLE: ${String(error)}`, "warn", "hub");
     }
   };
 
   const saveFile = async () => {
     try {
       const bytes = Array.from(new TextEncoder().encode(code));
-      const path = await invoke("export_binary_file", { filename: activeFile, data: bytes });
-      addLog(`Zapisano ${activeFile} -> ${path}`, "success");
+      const path = await invoke("export_binary_file", { filename: "main.rs", data: bytes });
+      addLog(`Zapisano main.rs -> ${path}`, "success", "ide");
+      if (compiled) {
+        const binPath = await invoke("export_binary_file", { filename: "main.sprb", data: compiled.binary });
+        addLog(`Zapisano binarkę natywną main.sprb -> ${binPath}`, "success", "ide");
+      }
     } catch (error) {
-      addLog(String(error), "warn");
+      addLog(String(error), "warn", "ide");
+    }
+  };
+  saveRef.current = saveFile;
+
+  const openDisasm = async () => {
+    setActiveFile("main.sprb");
+    setTab("disasm");
+    if (!compiled) {
+      try {
+        await compileProgram();
+      } catch {
+        // Error logged to terminal & problems
+      }
     }
   };
 
   const usbReady = Boolean(selectedUsb?.dfu_ready);
   const flashPercent = flashProgress?.total ? Math.round((flashProgress.current * 100) / flashProgress.total) : 0;
+  const displayedLogs = tab === "logs" ? logs.filter((l) => l.scope === "hub") : logs;
 
   return (
     <div className="app-shell">
       <header className="topbar">
-        <div className="brand"><div className="brand-mark"><Zap size={19} fill="currentColor" /></div><span>spike<span className="brand-accent">rust</span></span><span className="studio-tag">NATIVE STUDIO</span></div>
-        <div className="project-label"><Folder size={15}/> Mój projekt natywny <ChevronDown size={14}/></div>
+        <div className="brand">
+          <div className="brand-mark"><Zap size={19} fill="currentColor" /></div>
+          <span>spike<span className="brand-accent">rust</span></span>
+          <span className="studio-tag">NATIVE STUDIO</span>
+        </div>
+        <button
+          className="project-label"
+          onClick={() => loadTemplate(templateIdx + 1)}
+          title="Kliknij, aby przełączyć szablon projektu"
+        >
+          <Folder size={15}/> {TEMPLATES[templateIdx].name} <ChevronDown size={14}/>
+        </button>
         <div className="top-actions">
-          <div className="connection-pill"><span className={`dot ${usbReady ? "green" : connectedHub ? "green" : "gray"}`}/> {usbReady ? `USB DFU: ${selectedUsb.name}` : connectedHub ? `BLE: ${connectedHub.name}` : "Hub niepodłączony"}</div>
-          <button className="icon-button" title="Eksportuj wbudowany firmware .dfu" onClick={exportFirmware}><Download size={17}/></button>
+          <div className="connection-pill">
+            <span className={`dot ${usbReady ? "green" : connectedHub ? "green" : "gray"}`}/>
+            {usbReady ? `USB DFU: ${selectedUsb.name}` : connectedHub ? `BLE: ${connectedHub.name}` : "Hub niepodłączony"}
+          </div>
+          <button className="icon-button" title="Eksportuj wbudowany firmware .dfu" onClick={exportFirmware}>
+            <Download size={17}/>
+          </button>
         </div>
       </header>
+
       <div className="workspace">
         <aside className="sidebar">
-          <div className="side-heading">EKSPLORATOR <Plus size={15}/></div>
+          <div className="side-heading">
+            EKSPLORATOR
+            <button className="icon-mini" title="Resetuj do czystego szablonu" onClick={() => loadTemplate(0)}>
+              <Plus size={15}/>
+            </button>
+          </div>
           <div className="tree-root"><Folder size={15} className="folder-icon"/> spike-native-project</div>
-          <button className="tree-file selected" onClick={() => setActiveFile("main.rs")}><FileCode2 size={15}/> main.rs <span className="file-dot"/></button>
-          <button className="tree-file" onClick={() => setTab("disasm")}><FileCode2 size={15}/> main.sprb {compiled ? `(${compiled.size_bytes}B)` : ""}</button>
+          <button
+            className={activeFile === "main.rs" ? "tree-file selected" : "tree-file"}
+            onClick={() => { setActiveFile("main.rs"); if (tab === "disasm") setTab("terminal"); }}
+          >
+            <FileCode2 size={15}/> main.rs <span className="file-dot"/>
+          </button>
+          <button
+            className={activeFile === "main.sprb" ? "tree-file selected" : "tree-file"}
+            onClick={openDisasm}
+          >
+            <FileCode2 size={15}/> main.sprb {compiled ? `(${compiled.size_bytes}B)` : ""}
+          </button>
+
           <div className="side-divider"/>
           <div className="side-heading">FIRMWARE &amp; HUB</div>
           <div className="device-card">
             <div className="device-icon"><Cpu size={21}/></div>
             <div>
               <strong>{fwInfo ? fwInfo.name : "spikerust-hub"}</strong>
-              <small>{fwInfo ? `${fwInfo.bin_bytes} B · ${fwInfo.flash_address}` : "STM32F413 Cortex-M4F"}</small>
+              <small>{fwInfo ? `${fwInfo.bin_bytes} B · BL 32K/64K` : "STM32F413 Cortex-M4F"}</small>
             </div>
             <span className={`dot ${usbReady ? "green" : "gray"}`}/>
           </div>
-          <div className="transport-row"><Usb size={15}/><span>USB DFU</span><span className="status-text">{usbReady ? "Tryb DFU gotowy" : usbHubs.length ? usbHubs[0].mode : "Niepodłączono"}</span></div>
-          <div className="transport-row"><Bluetooth size={15}/><span>Bluetooth LE</span><span className="status-text">{connectedHub ? "Połączono" : "Niepodłączono"}</span></div>
-          <button className="outline-button connect-button" onClick={scanUsbDevices} disabled={scanningUsb}><Usb size={15}/> {scanningUsb ? "Skanuję USB…" : "Wykryj USB / DFU"}</button>
-          <button className="flash-button" onClick={flashFirmware} disabled={flashing}><HardDriveUpload size={15}/> {flashing ? `Wgrywam ${flashPercent}%…` : "Wgraj wbudowany firmware"}</button>
+
+          <div className="transport-row">
+            <Usb size={15}/>
+            <span>USB DFU</span>
+            <span className="status-text">
+              {usbReady ? (selectedUsb?.winusb_ok ? `WinUSB (${selectedUsb.bootloader_kb}K)` : "DFU (brak WinUSB)") : usbHubs.length ? usbHubs[0].mode : "Niepodłączono"}
+            </span>
+          </div>
+          <div className="transport-row">
+            <Bluetooth size={15}/>
+            <span>Bluetooth LE</span>
+            <span className="status-text">{connectedHub ? "Połączono" : "Niepodłączono"}</span>
+          </div>
+
+          <button className="outline-button connect-button" onClick={scanUsbDevices} disabled={scanningUsb}>
+            <Usb size={15}/> {scanningUsb ? "Skanuję USB…" : "Wykryj USB / DFU"}
+          </button>
+          <button className="flash-button" onClick={flashFirmware} disabled={flashing}>
+            <HardDriveUpload size={15}/> {flashing ? `Wgrywam ${flashPercent}%…` : "Wgraj wbudowany firmware"}
+          </button>
           {flashProgress && flashing && (
             <div className="flash-progress-wrap">
               <div className="flash-progress-bar" style={{ width: `${flashPercent}%` }} />
             </div>
           )}
-          <button className="outline-button connect-button" onClick={scanHubs} disabled={scanning}><Cable size={15}/> {scanning ? "Skanuję BLE…" : "Wykryj huby BLE"}</button>
-          {usbHubs.map((u) => <button className="resource-link" key={u.id} onClick={() => setSelectedUsbId(u.id)}><Usb size={14}/>{u.name} · {u.mode}</button>)}
-          {hubs.map((hub) => <button className="resource-link" key={hub.id} onClick={() => connectHub(hub)}><Bluetooth size={14}/>{hub.name} · {hub.rssi ?? "?"} dBm · Połącz</button>)}
-          {connectedHub && <button className="resource-link" onClick={disconnectHub}>Rozłącz {connectedHub.name}</button>}
+          <button className="outline-button connect-button" onClick={scanHubs} disabled={scanning}>
+            <Cable size={15}/> {scanning ? "Skanuję BLE…" : "Wykryj huby BLE"}
+          </button>
+
+          {usbHubs.map((u) => (
+            <button
+              className={selectedUsb?.id === u.id ? "resource-link active-device" : "resource-link"}
+              key={u.id}
+              onClick={() => { setSelectedUsbId(u.id); addLog(`Wybrano USB: ${u.name} (BL ${u.bootloader_kb} KB @ ${u.firmware_base})`, "info", "hub"); }}
+            >
+              <Usb size={14}/>{u.name} · {u.winusb_ok ? `${u.bootloader_kb}K OK` : u.mode}
+            </button>
+          ))}
+          {hubs.map((hub) => (
+            <button className="resource-link" key={hub.id} onClick={() => connectHub(hub)}>
+              <Bluetooth size={14}/>{hub.name} · {hub.rssi ?? "?"} dBm · Połącz
+            </button>
+          ))}
+          {connectedHub && (
+            <>
+              <button className="resource-link" onClick={() => controlProgram(true)}><Play size={14}/> Uruchom slot 0 (BLE)</button>
+              <button className="resource-link" onClick={() => controlProgram(false)}><Square size={14}/> Zatrzymaj slot 0 (BLE)</button>
+              <button className="resource-link" onClick={disconnectHub}>Rozłącz {connectedHub.name}</button>
+            </>
+          )}
+
           <div className="side-divider"/>
           <div className="side-heading">NARZĘDZIA</div>
-          <button className="resource-link" onClick={() => setCode(EXAMPLE_MOTOR_PATROL)}><Code2 size={15}/> Załaduj przykład: Patrol</button>
+          <button className="resource-link" onClick={() => loadTemplate(1)}><Code2 size={15}/> Załaduj przykład: Patrol</button>
+          <button className="resource-link" onClick={() => loadTemplate(2)}><Code2 size={15}/> Załaduj przykład: Silniki</button>
           <button className="resource-link" onClick={exportFirmware}><Download size={15}/> Zapisz spikerust-hub.dfu</button>
-          <button className="resource-link" onClick={() => addLog("API natywne: hub::log, hub::log_var, motor::run/stop, sensor::*, light::write/pixel/clear, sleep_ms, let, for, loop, if, break.", "info")}><CircleHelp size={15}/> Składnia SpikeRust</button>
+          <button className="resource-link" onClick={() => {
+            setTab("terminal");
+            addLog("Składnia: hub::log, hub::log_var, motor::run/stop, sensor::{distance_mm, force_n, color, reflection}, light::{write, pixel, clear}, sleep_ms, let, +=/-=, for, loop, if, break.", "info", "ide");
+          }}>
+            <CircleHelp size={15}/> Składnia SpikeRust
+          </button>
           <div className="sidebar-bottom"><span className="tiny-orb"/> Native ARMv7E-M <span>v0.2.0</span></div>
         </aside>
+
         <main className="main-area">
           <div className="editor-toolbar">
             <div className="file-tab"><FileCode2 size={15}/> {activeFile}<span className="unsaved">●</span></div>
             <div className="editor-actions">
               <span className="language-label">SpikeRust Native (SPRB)</span>
               <button className="toolbar-button" onClick={saveFile}>Zapisz <span className="shortcut">Ctrl S</span></button>
-              <button className="run-button" onClick={compileProgram} disabled={compiling}><Play size={14} fill="currentColor"/> {compiling ? "Kompiluję…" : "Kompiluj (SPRB)"}</button>
-              <button className="deploy-button" onClick={flashProgramUsb} disabled={flashing}><HardDriveUpload size={14}/> Wgraj program USB</button>
-              <button className="deploy-button" onClick={uploadProgram} disabled={uploading || !connectedHub}><Upload size={14}/> Wgraj BLE</button>
+              <button className="run-button" onClick={compileProgram} disabled={compiling}>
+                <Play size={14} fill="currentColor"/> {compiling ? "Kompiluję…" : "Kompiluj (SPRB)"}
+              </button>
+              <button className="deploy-button" onClick={flashProgramUsb} disabled={flashing}>
+                <HardDriveUpload size={14}/> Wgraj program USB
+              </button>
+              <button className="deploy-button" onClick={uploadProgram} disabled={uploading}>
+                <Upload size={14}/> {uploading ? "Wysyłam…" : "Wgraj BLE"}
+              </button>
             </div>
           </div>
+
           <div className="editor-wrap">
             <Editor
               height="100%"
@@ -367,24 +553,55 @@ function App() {
               }}
             />
           </div>
+
           <div className="bottom-panel">
             <div className="panel-tabs">
-              <button className={tab === "terminal" ? "panel-tab active" : "panel-tab"} onClick={() => setTab("terminal")}><Terminal size={14}/> Terminal</button>
-              <button className={tab === "disasm" ? "panel-tab active" : "panel-tab"} onClick={() => setTab("disasm")}><Code2 size={14}/> Kod natywny SPRB</button>
-              <button className={tab === "logs" ? "panel-tab active" : "panel-tab"} onClick={() => setTab("logs")}><Activity size={14}/> Logi huba</button>
-              <button className={tab === "problems" ? "panel-tab active" : "panel-tab"} onClick={() => setTab("problems")}><Radio size={14}/> Problemy <span className="count">0</span></button>
-              <button className="clear-button" onClick={() => setLogs([])}>Wyczyść</button>
+              <button className={tab === "terminal" ? "panel-tab active" : "panel-tab"} onClick={() => setTab("terminal")}>
+                <Terminal size={14}/> Terminal
+              </button>
+              <button className={tab === "disasm" ? "panel-tab active" : "panel-tab"} onClick={() => setTab("disasm")}>
+                <Code2 size={14}/> Kod natywny SPRB
+              </button>
+              <button className={tab === "logs" ? "panel-tab active" : "panel-tab"} onClick={() => setTab("logs")}>
+                <Activity size={14}/> Logi huba
+              </button>
+              <button className={tab === "problems" ? "panel-tab active" : "panel-tab"} onClick={() => setTab("problems")}>
+                <Radio size={14}/> Problemy <span className="count">{problems.length}</span>
+              </button>
+              <button className="clear-button" onClick={() => { setLogs([]); setProblems([]); }}>Wyczyść</button>
             </div>
             <div className="console">
-              {tab === "problems" ? <div className="empty-state">Brak zgłoszonych problemów.</div> :
-               tab === "disasm" ? (
-                 compiled ? <pre className="disasm-view">{compiled.disassembly}</pre> : <div className="empty-state">Kliknij „Kompiluj (SPRB)”, aby zobaczyć natywne instrukcje maszynowe zamiast MicroPythona.</div>
-               ) :
-               logs.map((log, i) => <div className={`log-line ${log.kind}`} key={i}><span className="log-prefix">{log.kind === "success" ? "✓" : log.kind === "warn" ? "!" : "›"}</span>{log.text}</div>)}
-              {tab === "logs" && <div className="empty-state">Logi z USB DFU, konsoli i status programu pojawiają się tutaj.</div>}
+              {tab === "problems" ? (
+                problems.length === 0 ? (
+                  <div className="empty-state">Brak zgłoszonych problemów.</div>
+                ) : (
+                  problems.map((p, i) => (
+                    <div className="log-line warn" key={i}><span className="log-prefix">!</span>[{p.source}] {p.message}</div>
+                  ))
+                )
+              ) : tab === "disasm" ? (
+                compiled ? (
+                  <pre className="disasm-view">{compiled.disassembly}</pre>
+                ) : (
+                  <div className="empty-state">Kliknij „Kompiluj (SPRB)”, aby zobaczyć natywne instrukcje maszynowe zamiast MicroPythona.</div>
+                )
+              ) : displayedLogs.length === 0 ? (
+                <div className="empty-state">Brak wpisów w tej zakładce.</div>
+              ) : (
+                displayedLogs.map((log, i) => (
+                  <div className={`log-line ${log.kind}`} key={i}>
+                    <span className="log-prefix">{log.kind === "success" ? "✓" : log.kind === "warn" ? "!" : "›"}</span>
+                    {log.text}
+                  </div>
+                ))
+              )}
             </div>
           </div>
-          <footer className="statusbar"><div><span className="dot green"/> Natywny tryb STM32F413 (zero MicroPythona)</div><div>Ln {lineCount}, Col 1 <span className="status-sep"/> UTF-8 <span className="status-sep"/> SpikeRust Native</div></footer>
+
+          <footer className="statusbar">
+            <div><span className="dot green"/> Natywny tryb STM32F413 (zero MicroPythona)</div>
+            <div>Ln {lineCount}, Col 1 <span className="status-sep"/> UTF-8 <span className="status-sep"/> SpikeRust Native</div>
+          </footer>
         </main>
       </div>
     </div>

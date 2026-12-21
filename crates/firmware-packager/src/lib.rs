@@ -1,6 +1,7 @@
 //! Pure-Rust ELF32 (ARM) flash extractor and STM32 DfuSe (`.dfu`) image packager/parser.
 
 pub const FLASH_BASE_SPIKE_PRIME: u32 = 0x0800_8000;
+pub const FLASH_BASE_SPIKE_PRIME_64K: u32 = 0x0801_0000;
 pub const LEGO_USB_VID: u16 = 0x0694;
 pub const LEGO_SPIKE_DFU_PID: u16 = 0x0008;
 

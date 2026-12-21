@@ -1,34 +1,33 @@
-ENTRY(Reset);
 MEMORY
 {
-  /* 32 KiB (0x08000000..0x08007FFF) is reserved for LEGO's immutable DFU bootloader. */
-  FLASH (rx) : ORIGIN = 0x08008000, LENGTH = 864K
-  /* Sector 11 (128 KiB) stores uploaded native SPRB user programs. */
-  USERSLOT (r) : ORIGIN = 0x080E0000, LENGTH = 128K
-  RAM (rwx)  : ORIGIN = 0x20000000, LENGTH = 320K
+  FLASH : ORIGIN = 0x08008000, LENGTH = 992K
+  RAM   : ORIGIN = 0x20000000, LENGTH = 320K
 }
 
-_estack = ORIGIN(RAM) + LENGTH(RAM);
-_user_slot_addr = ORIGIN(USERSLOT);
+_stack_top = ORIGIN(RAM) + LENGTH(RAM);
+
+ENTRY(Reset)
 
 SECTIONS
 {
   .vector_table ORIGIN(FLASH) :
   {
-    LONG(_estack);
+    _svectors = .;
+    LONG(_stack_top);
     KEEP(*(.vector_table.reset_vector));
     KEEP(*(.vector_table.exceptions));
-    . = ALIGN(4);
+    KEEP(*(.vector_table.interrupts));
+
+    /* Pybricks / LEGO mboot compatibility structs at exact offsets 0x1F0 and 0x264 */
+    . = _svectors + 0x1F0;
+    KEEP(*(.fw_info));
+    . = _svectors + 0x264;
+    KEEP(*(.fw_info2));
   } > FLASH
 
   .text :
   {
     *(.text .text.*);
-    . = ALIGN(4);
-  } > FLASH
-
-  .rodata :
-  {
     *(.rodata .rodata.*);
     . = ALIGN(4);
   } > FLASH
@@ -40,6 +39,7 @@ SECTIONS
     . = ALIGN(4);
     _edata = .;
   } > RAM AT > FLASH
+
   _sidata = LOADADDR(.data);
 
   .bss (NOLOAD) :

@@ -6,7 +6,7 @@ use btleplug::api::{
     Central, CharPropFlags, Manager as _, Peripheral as _, ScanFilter, WriteType,
 };
 use btleplug::platform::{Manager, Peripheral};
-use firmware_packager::{parse_dfuse_image, DfUseElement, FLASH_BASE_SPIKE_PRIME};
+use firmware_packager::{DfUseElement, FLASH_BASE_SPIKE_PRIME};
 use futures::StreamExt;
 use serde::Serialize;
 use spikerust_runtime_core::crc32_ieee;
@@ -15,11 +15,13 @@ use tauri::{Emitter, State};
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use uuid::Uuid;
 
-const EMBEDDED_FIRMWARE_BIN: &[u8] =
+const EMBEDDED_FIRMWARE_BIN_32K: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/spikerust-hub.bin"));
-const EMBEDDED_FIRMWARE_DFU: &[u8] =
+const EMBEDDED_FIRMWARE_DFU_32K: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/spikerust-hub.dfu"));
-const USER_SLOT_FLASH_ADDR: u32 = 0x080E_0000;
+const EMBEDDED_FIRMWARE_BIN_64K: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/spikerust-hub-64k.bin"));
+const USER_SLOT_FLASH_ADDR: u32 = 0x0808_0000;
 
 const MSG_CLEAR_SLOT_REQUEST: u8 = 0x46;
 const MSG_CLEAR_SLOT_RESPONSE: u8 = 0x47;
@@ -173,14 +175,14 @@ async fn send_request(
 
 #[tauri::command]
 fn get_embedded_firmware_info() -> EmbeddedFirmwareInfo {
-    let crc = crc32_ieee(EMBEDDED_FIRMWARE_BIN, 0);
+    let crc = crc32_ieee(EMBEDDED_FIRMWARE_BIN_32K, 0);
     EmbeddedFirmwareInfo {
         name: "spikerust-hub v0.2.0".into(),
         target_mcu: "STM32F413VGT6 (LEGO SPIKE Prime Large Hub)".into(),
         arch: "ARM Cortex-M4F (thumbv7em-none-eabihf)".into(),
-        flash_address: format!("0x{FLASH_BASE_SPIKE_PRIME:08X}"),
-        bin_bytes: EMBEDDED_FIRMWARE_BIN.len(),
-        dfu_bytes: EMBEDDED_FIRMWARE_DFU.len(),
+        flash_address: format!("0x{FLASH_BASE_SPIKE_PRIME:08X} / 0x08010000"),
+        bin_bytes: EMBEDDED_FIRMWARE_BIN_32K.len(),
+        dfu_bytes: EMBEDDED_FIRMWARE_DFU_32K.len(),
         crc32: format!("0x{crc:08X}"),
     }
 }
@@ -206,20 +208,34 @@ async fn scan_usb_devices() -> Result<Vec<dfu::UsbHubDevice>, String> {
         .map_err(|e| format!("Błąd zadania skanowania USB: {e}"))?
 }
 
+#[derive(Debug, Serialize)]
+struct FlashResultDto {
+    bytes_flashed: usize,
+    flash_address: String,
+}
+
 #[tauri::command]
 async fn flash_embedded_firmware(
     app: tauri::AppHandle,
     device_id: Option<String>,
-) -> Result<usize, String> {
-    let elements = parse_dfuse_image(EMBEDDED_FIRMWARE_DFU)?;
+) -> Result<FlashResultDto, String> {
     let app_clone = app.clone();
-    tokio::task::spawn_blocking(move || {
-        dfu::flash_dfuse_elements(device_id.as_deref(), &elements, |ev| {
-            let _ = app_clone.emit("hub-flash-progress", ev);
-        })
+    let (bytes, addr) = tokio::task::spawn_blocking(move || {
+        dfu::flash_native_firmware_auto(
+            device_id.as_deref(),
+            EMBEDDED_FIRMWARE_BIN_32K,
+            EMBEDDED_FIRMWARE_BIN_64K,
+            |ev| {
+                let _ = app_clone.emit("hub-flash-progress", ev);
+            },
+        )
     })
     .await
-    .map_err(|e| format!("Błąd zadania wgrywania firmware: {e}"))?
+    .map_err(|e| format!("Błąd zadania wgrywania firmware: {e}"))??;
+    Ok(FlashResultDto {
+        bytes_flashed: bytes,
+        flash_address: format!("0x{addr:08X}"),
+    })
 }
 
 #[tauri::command]
@@ -251,7 +267,7 @@ fn export_embedded_dfu(filename: String) -> Result<String, String> {
         .map_err(|e| format!("Nie udało się utworzyć katalogu {}: {e}", base_dir.display()))?;
     let safe_name = filename.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
     let out_path = base_dir.join(safe_name);
-    std::fs::write(&out_path, EMBEDDED_FIRMWARE_DFU)
+    std::fs::write(&out_path, EMBEDDED_FIRMWARE_DFU_32K)
         .map_err(|e| format!("Nie udało się zapisać firmware: {e}"))?;
     Ok(out_path.display().to_string())
 }
