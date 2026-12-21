@@ -1,0 +1,8 @@
+[package]
+name = "spike-rust-compiler"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Restricted Rust-like source compiler for the LEGO SPIKE Prime MicroPython runtime"
+
+[dependencies]
