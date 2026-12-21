@@ -28,11 +28,19 @@ A payload is encoded with LEGO's SPIKE-specific COBS variant, each encoded byte 
 The Rust crate provides:
 - low- and high-priority frame encoding;
 - complete frame decoding;
-- an incremental frame assembler that tolerates arbitrary notification boundaries and preserves a low-priority frame interrupted by a high-priority frame;
+- an incremental frame assembler that tolerates arbitrary notification boundaries, initial low-priority queue delimiters, and high-priority interruptions;
 - BLE packetization using the negotiated packet-size limit;
 - InfoRequest frame creation and fixed-size InfoResponse parsing.
 
-All multi-byte message fields are little-endian. Message types and payload layouts are documented in the LEGO reference.
+## Program upload groundwork
+
+The protocol crate now also builds validated upload payloads:
+- StartFileUploadRequest with a fixed-width, NUL-terminated file name, slot, and CRC-32;
+- TransferChunkRequest payloads with running CRC-32 and little-endian chunk lengths;
+- a chunk plan that respects the hub's maximum chunk size and keeps non-final chunks four-byte aligned;
+- ProgramFlowRequest payload creation for start/stop actions.
+
+SPIKE CRC-32 input is padded with zero bytes to a four-byte boundary. These payload builders and CRC calculations are unit-tested. They are protocol groundwork only: the desktop app does not yet execute the request/response upload sequence, and the Rust source editor still lacks a compiler/runtime that can produce a hub-executable artifact.
 
 ## Current implementation boundary
 
@@ -44,15 +52,14 @@ Implemented in code:
 - InfoResponse parsing;
 - initial Windows BLE scanning and device listing;
 - GATT connection, TX notification subscription, and the InfoRequest/InfoResponse handshake;
-- background forwarding of ConsoleNotification text to the UI.
+- background forwarding of ConsoleNotification text to the UI;
+- validated program-upload payload builders and CRC/chunk planning.
 
 Not implemented:
-- program upload, CRC32 transfer workflow, and program-flow operations;
+- program upload transaction, response matching, and program execution;
 - persistent decoding of sensor/device notifications;
-- USB DFU firmware installation;
-- target-specific Rust compilation or a flashable custom firmware.
-
-The notification stream currently forwards console text only. It is not yet a complete runtime telemetry implementation.
+- Rust-to-hub compilation and a hub runtime/BSP;
+- USB DFU firmware installation or a flashable custom firmware.
 
 ## Firmware vs. program deployment
 
