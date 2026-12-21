@@ -5,10 +5,16 @@ on:
     branches: [main, "studio/**"]
     paths:
       - "studio/**"
+      - "crates/**"
+      - "firmware/**"
+      - "docs/**"
       - ".github/workflows/studio-windows.yml"
   pull_request:
     paths:
       - "studio/**"
+      - "crates/**"
+      - "firmware/**"
+      - "docs/**"
       - ".github/workflows/studio-windows.yml"
   workflow_dispatch:
 
@@ -28,7 +34,11 @@ jobs:
           node-version: 20
       - name: Install frontend dependencies
         run: npm install
+      - name: Test SPIKE Prime protocol crate
+        working-directory: .
+        run: cargo test --manifest-path crates/spike-prime-protocol/Cargo.toml
       - name: Build frontend
+        working-directory: studio
         run: npm run build
       - name: Build Tauri Windows app
         run: npm run tauri build
