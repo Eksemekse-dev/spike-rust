@@ -101,7 +101,7 @@ fn collect_workspace_entries(
             .strip_prefix(root)
             .map_err(|error| error.to_string())?
             .to_string_lossy()
-            .replace('\\\\', "/");
+            .replace('\\', "/");
         entries.push(WorkspaceEntry {
             path: relative,
             name: child.file_name().to_string_lossy().into_owned(),
