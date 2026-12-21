@@ -165,7 +165,7 @@ function App() {
     if (!path) return;
     try {
       await invoke("workspace_create_entry", { path, isDir: false });
-      await invoke("workspace_write_file", { path, content: "fn main() {\\n    hub::log(\"New script\");\\n}\\n" });
+      await invoke("workspace_write_file", { path, content: "fn main() {\n    hub::log(\"New script\");\n}\n" });
       await refreshWorkspace();
       await openWorkspaceFile(path);
     } catch (error) {
@@ -251,7 +251,7 @@ function App() {
       const list = await invoke("scan_usb_devices");
       setUsbHubs(list);
       if (list.length === 0) {
-        addLog("Nie wykryto huba LEGO na USB. Odłącz USB, wyłącz hub, przytrzymaj przycisk Bluetooth i podłącz USB aż dioda zamiga kolorowo.", "warn", "hub");
+        addLog("Nie wykryto urządzenia LEGO na USB. Tryb DFU służy do wgrywania firmware; normalne programowanie wymaga działającego transportu BLE/USB w firmware.", "warn", "hub");
       } else {
         const ready = list.find((d) => d.dfu_ready) || list[0];
         setSelectedUsbId(ready.id);
@@ -402,7 +402,7 @@ function App() {
     try {
       const res = compiled || await compileProgram();
       await invoke("upload_program", {
-        filename: activeFile.split("/").pop().replace(/\\.rs$/i, ".sprb"),
+        filename: activeFile.split("/").pop().replace(/\.rs$/i, ".sprb"),
         slot: 0,
         program: res.binary,
         startAfterUpload: true
@@ -455,6 +455,7 @@ function App() {
   };
 
   const usbReady = Boolean(selectedUsb?.dfu_ready);
+  const usbDetected = Boolean(selectedUsb);
   const flashPercent = flashProgress?.total ? Math.round((flashProgress.current * 100) / flashProgress.total) : 0;
   const displayedLogs = tab === "logs" ? logs.filter((l) => l.scope === "hub") : logs;
 
@@ -476,7 +477,7 @@ function App() {
         <div className="top-actions">
           <div className="connection-pill">
             <span className={`dot ${usbReady ? "green" : connectedHub ? "green" : "gray"}`}/>
-            {usbReady ? `USB DFU: ${selectedUsb.name}` : connectedHub ? `BLE: ${connectedHub.name}` : "Hub niepodłączony"}
+            {usbReady ? `USB DFU: ${selectedUsb.name}` : usbDetected ? `USB: ${selectedUsb.name} (tryb aplikacji)` : connectedHub ? `BLE: ${connectedHub.name}` : "Hub niepodłączony"}
           </div>
           <button className="icon-button" title="Eksportuj wbudowany firmware .dfu" onClick={exportFirmware}>
             <Download size={17}/>
@@ -520,14 +521,14 @@ function App() {
               <strong>{fwInfo ? fwInfo.name : "spikerust-hub"}</strong>
               <small>{fwInfo ? `${fwInfo.bin_bytes} B · BL 32K/64K` : "STM32F413 Cortex-M4F"}</small>
             </div>
-            <span className={`dot ${usbReady ? "green" : "gray"}`}/>
+            <span className={`dot ${usbDetected ? "green" : "gray"}`}/>
           </div>
 
           <div className="transport-row">
             <Usb size={15}/>
-            <span>USB DFU</span>
+            <span>USB</span>
             <span className="status-text">
-              {usbReady ? (selectedUsb?.winusb_ok ? `WinUSB (${selectedUsb.bootloader_kb}K)` : "DFU (brak WinUSB)") : usbHubs.length ? usbHubs[0].mode : "Niepodłączono"}
+              {usbReady ? (selectedUsb?.winusb_ok ? `DFU · WinUSB (${selectedUsb.bootloader_kb}K)` : "DFU · brak WinUSB") : selectedUsb ? selectedUsb.mode : "Niepodłączono"}
             </span>
           </div>
           <div className="transport-row">
