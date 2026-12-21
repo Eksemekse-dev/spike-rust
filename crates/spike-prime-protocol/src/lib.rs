@@ -93,11 +93,11 @@ fn cobs_decode(input: &[u8]) -> Result<Vec<u8>, ProtocolError> {
         let (delimiter, count) = if code == 0xFF {
             (None, 84usize)
         } else {
-            let raw = usize::from(code - 3);
+            let raw = usize::from(code - 2);
             let d = raw / 84;
             let rem = raw % 84;
-            if rem == 0 && d > 0 { (Some((d - 1) as u8), 84usize) }
-            else { (Some(d as u8), rem) }
+            if rem == 0 && d > 0 { (Some((d - 1) as u8), 83usize) }
+            else { (Some(d as u8), rem - 1) }
         };
         if index + count > input.len() { return Err(ProtocolError::TruncatedBlock); }
         out.extend_from_slice(&input[index..index + count]);
