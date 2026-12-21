@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import Editor from "@monaco-editor/react";
+import { invoke } from "@tauri-apps/api/core";
 import {
   Activity, Bluetooth, Cable, ChevronDown, CircleHelp, Code2, Cpu,
   FileCode2, Folder, Play, Plus, Radio, Rocket, Settings2, Terminal,
@@ -40,6 +41,8 @@ function App() {
   const [code, setCode] = useState(starter);
   const [activeFile, setActiveFile] = useState("main.rs");
   const [tab, setTab] = useState("terminal");
+  const [hubs, setHubs] = useState([]);
+  const [scanning, setScanning] = useState(false);
   const [logs, setLogs] = useState([
     { kind: "muted", text: "SpikeRust Studio 0.1.0 — interfejs developerski" },
     { kind: "info", text: "Edytor gotowy. Połączenie z hubem nie zostało jeszcze uruchomione." },
@@ -49,6 +52,24 @@ function App() {
 
   const addLog = (text, kind = "info") =>
     setLogs((old) => [...old, { text, kind }]);
+
+  const scanHubs = async () => {
+    setScanning(true);
+    addLog("Skanowanie BLE w poszukiwaniu SPIKE Prime…");
+    try {
+      const devices = await invoke("scan_hubs");
+      setHubs(devices);
+      if (devices.length === 0) {
+        addLog("Nie znaleziono huba. Sprawdź, czy hub jest włączony i widoczny przez Bluetooth.", "warn");
+      } else {
+        addLog(`Wykryto ${devices.length} hub(y) SPIKE Prime. Połączenie i handshake są następnym etapem.`, "success");
+      }
+    } catch (error) {
+      addLog(String(error), "warn");
+    } finally {
+      setScanning(false);
+    }
+  };
 
   const saveFile = () => {
     const blob = new Blob([code], { type: "text/plain;charset=utf-8" });
@@ -87,7 +108,8 @@ function App() {
           </div>
           <div className="transport-row"><Usb size={15}/><span>USB</span><span className="status-text">Niepodłączono</span></div>
           <div className="transport-row"><Bluetooth size={15}/><span>Bluetooth LE</span><span className="status-text">Niepodłączono</span></div>
-          <button className="outline-button connect-button" onClick={() => addLog("Transport USB/BLE wymaga implementacji natywnego backendu.", "warn")}><Cable size={15}/> Połącz hub</button>
+          <button className="outline-button connect-button" onClick={scanHubs} disabled={scanning}><Cable size={15}/> {scanning ? "Skanowanie…" : "Wykryj huby BLE"}</button>
+          {hubs.map((hub) => <div className="transport-row" key={hub.id}><Bluetooth size={14}/><span>{hub.name}</span><span className="status-text">{hub.rssi ?? "?"} dBm</span></div>)}
           <div className="side-divider"/>
           <div className="side-heading">SZYBKI START</div>
           <button className="resource-link" onClick={() => addLog("Dokumentacja API będzie dodana po ustaleniu interfejsu spike-rust.", "muted")}><CircleHelp size={15}/> Dokumentacja API</button>
