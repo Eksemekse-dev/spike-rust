@@ -43,6 +43,7 @@ function App() {
   const [tab, setTab] = useState("terminal");
   const [hubs, setHubs] = useState([]);
   const [scanning, setScanning] = useState(false);
+  const [connectedHub, setConnectedHub] = useState(null);
   const [logs, setLogs] = useState([
     { kind: "muted", text: "SpikeRust Studio 0.1.0 — interfejs developerski" },
     { kind: "info", text: "Edytor gotowy. Połączenie z hubem nie zostało jeszcze uruchomione." },
@@ -71,6 +72,27 @@ function App() {
     }
   };
 
+  const connectHub = async (hub) => {
+    addLog(`Łączenie z ${hub.name} i negocjowanie protokołu…`);
+    try {
+      const info = await invoke("connect_hub", { id: hub.id });
+      setConnectedHub(hub);
+      addLog(`Połączono z ${hub.name}. Firmware ${info.firmware_major}.${info.firmware_minor}.${info.firmware_build}; max packet ${info.max_packet_size} B; max chunk ${info.max_chunk_size} B.`, "success");
+    } catch (error) {
+      addLog(String(error), "warn");
+    }
+  };
+
+  const disconnectHub = async () => {
+    try {
+      await invoke("disconnect_hub");
+      setConnectedHub(null);
+      addLog("Rozłączono hub.", "success");
+    } catch (error) {
+      addLog(String(error), "warn");
+    }
+  };
+
   const saveFile = () => {
     const blob = new Blob([code], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -88,7 +110,7 @@ function App() {
         <div className="brand"><div className="brand-mark"><Zap size={19} fill="currentColor" /></div><span>spike<span className="brand-accent">rust</span></span><span className="studio-tag">STUDIO</span></div>
         <div className="project-label"><Folder size={15}/> Mój pierwszy projekt <ChevronDown size={14}/></div>
         <div className="top-actions">
-          <div className="connection-pill"><span className="dot gray"/> Hub niepodłączony</div>
+          <div className="connection-pill"><span className={`dot ${connectedHub ? "green" : "gray"}`}/> {connectedHub ? connectedHub.name : "Hub niepodłączony"}</div>
           <button className="icon-button" title="Ustawienia"><Settings2 size={17}/></button>
         </div>
       </header>
@@ -103,13 +125,14 @@ function App() {
           <div className="side-heading">URZĄDZENIE</div>
           <div className="device-card">
             <div className="device-icon"><Cpu size={21}/></div>
-            <div><strong>SPIKE Prime</strong><small>Hub status: offline</small></div>
+            <div><strong>SPIKE Prime</strong><small>{connectedHub ? "Połączono przez BLE" : hubs.length ? "Wykryto hub — offline" : "Hub status: offline"}</small></div>
             <span className="dot gray"/>
           </div>
           <div className="transport-row"><Usb size={15}/><span>USB</span><span className="status-text">Niepodłączono</span></div>
           <div className="transport-row"><Bluetooth size={15}/><span>Bluetooth LE</span><span className="status-text">Niepodłączono</span></div>
           <button className="outline-button connect-button" onClick={scanHubs} disabled={scanning}><Cable size={15}/> {scanning ? "Skanowanie…" : "Wykryj huby BLE"}</button>
-          {hubs.map((hub) => <div className="transport-row" key={hub.id}><Bluetooth size={14}/><span>{hub.name}</span><span className="status-text">{hub.rssi ?? "?"} dBm</span></div>)}
+          {hubs.map((hub) => <button className="resource-link" key={hub.id} onClick={() => connectHub(hub)}><Bluetooth size={14}/>{hub.name} · {hub.rssi ?? "?"} dBm · Połącz</button>)}
+          {connectedHub && <button className="resource-link" onClick={disconnectHub}>Rozłącz {connectedHub.name}</button>}
           <div className="side-divider"/>
           <div className="side-heading">SZYBKI START</div>
           <button className="resource-link" onClick={() => addLog("Dokumentacja API będzie dodana po ustaleniu interfejsu spike-rust.", "muted")}><CircleHelp size={15}/> Dokumentacja API</button>
