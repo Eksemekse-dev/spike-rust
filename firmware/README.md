@@ -6,6 +6,12 @@ This directory is the home for an original Rust firmware/runtime. It is not yet 
 
 Initial target: LEGO SPIKE Prime Hub (large hub). LEGO's public technical specification identifies an Arm Cortex-M4-class processor, but this repository does not yet establish the exact MCU, board revision, memory map, linker layout, boot chain, or peripheral pin map. Those must be verified before selecting a HAL, linker script, or flashing image.
 
+## Current portable runtime core
+
+`runtime-core/` now contains a small `no_std` crate with typed ports A–F, validated motor speed commands, typed sensor value representations, 5x5 light-matrix command validation, and a `HubIo` trait. It has host-side unit tests. It does not contain a board driver, scheduler, peripheral implementation, linker script, or firmware image.
+
+The Studio compiler milestone targets the stock MicroPython firmware first; it does not depend on replacing HubOS.
+
 ## Planned layers
 
 1. Portable runtime core: program lifecycle, cooperative task scheduler, time abstractions, typed motor/sensor commands, and structured logs. Keep this layer testable on a desktop host.
