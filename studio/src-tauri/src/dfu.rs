@@ -67,7 +67,7 @@ fn device_id_string(dev: &DeviceInfo, idx: usize) -> String {
         "{:04x}:{:04x}:{}:{}",
         dev.vendor_id(),
         dev.product_id(),
-        dev.busnum(),
+        dev.bus_id(),
         idx
     )
 }
