@@ -1,12 +1,14 @@
 # SpikeRust Studio
 
-Windows desktop IDE concept for the `Eksemekse-dev/spike-rust` project.
+Windows desktop IDE for the `Eksemekse-dev/spike-rust` project.
 
 ## Current status
 
-This is the first UI/application scaffold. It provides a Rust editing workspace and a clear separation between the desktop IDE, the future hub runtime/firmware, and user programs.
+The app contains a React/Monaco editing workspace and a Tauri native backend. The backend now has an initial Windows BLE discovery command that filters advertisements by the public SPIKE Prime GATT service UUID. The UI can run the scan and list matching devices.
 
-**USB flashing, BLE log streaming, firmware installation, and target compilation are not implemented yet.** They must be connected to the actual protocols and APIs exposed by the spike-rust firmware before the UI can claim they work.
+The independent Rust protocol crate is linked into the native app. It implements SPIKE frame encoding/decoding, incremental frame assembly, packet splitting, InfoRequest creation, and InfoResponse parsing.
+
+**Important boundary:** BLE scanning is implemented in code, but connecting to a selected hub, subscribing to TX notifications, exchanging the InfoRequest/InfoResponse handshake, program upload, BLE log streaming, USB DFU, target compilation, and firmware installation are not yet implemented. A discovered hub is not yet a connected hub.
 
 ## Development
 
@@ -24,11 +26,11 @@ Build a Windows installer/bundle:
 npm run tauri build
 ```
 
-## Planned architecture
+## Architecture
 
 - `src/`: React + Monaco editor UI.
-- `src-tauri/`: native Windows host integration.
-- Future transport layer: USB for program/firmware transfer and BLE for runtime logs.
-- Future compiler layer: build Rust programs for the exact target supported by spike-rust.
+- `src-tauri/`: native Windows host integration and BLE discovery.
+- `../../crates/spike-prime-protocol/`: independent protocol codec and frame handling.
+- `../firmware/`: firmware architecture plan; not a flashable image.
 
 Do not flash firmware built for another hub revision. The firmware/target compatibility checks belong in the native backend before enabling deployment.
