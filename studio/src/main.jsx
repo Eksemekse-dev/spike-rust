@@ -63,7 +63,7 @@ function App() {
       if (devices.length === 0) {
         addLog("Nie znaleziono huba. Sprawdź, czy hub jest włączony i widoczny przez Bluetooth.", "warn");
       } else {
-        addLog(`Wykryto ${devices.length} hub(y) SPIKE Prime. Połączenie i handshake są następnym etapem.`, "success");
+        addLog(`Wykryto ${devices.length} hub(y) SPIKE Prime. Wybierz urządzenie z listy, aby połączyć się i wykonać handshake.`, "success");
       }
     } catch (error) {
       addLog(String(error), "warn");
@@ -126,10 +126,10 @@ function App() {
           <div className="device-card">
             <div className="device-icon"><Cpu size={21}/></div>
             <div><strong>SPIKE Prime</strong><small>{connectedHub ? "Połączono przez BLE" : hubs.length ? "Wykryto hub — offline" : "Hub status: offline"}</small></div>
-            <span className="dot gray"/>
+            <span className={`dot ${connectedHub ? "green" : "gray"}`}/>
           </div>
           <div className="transport-row"><Usb size={15}/><span>USB</span><span className="status-text">Niepodłączono</span></div>
-          <div className="transport-row"><Bluetooth size={15}/><span>Bluetooth LE</span><span className="status-text">Niepodłączono</span></div>
+          <div className="transport-row"><Bluetooth size={15}/><span>Bluetooth LE</span><span className="status-text">{connectedHub ? "Połączono" : "Niepodłączono"}</span></div>
           <button className="outline-button connect-button" onClick={scanHubs} disabled={scanning}><Cable size={15}/> {scanning ? "Skanowanie…" : "Wykryj huby BLE"}</button>
           {hubs.map((hub) => <button className="resource-link" key={hub.id} onClick={() => connectHub(hub)}><Bluetooth size={14}/>{hub.name} · {hub.rssi ?? "?"} dBm · Połącz</button>)}
           {connectedHub && <button className="resource-link" onClick={disconnectHub}>Rozłącz {connectedHub.name}</button>}
@@ -183,7 +183,7 @@ function App() {
             <div className="console">
               {tab === "problems" ? <div className="empty-state">Brak zgłoszonych problemów.</div> :
                 logs.map((log, i) => <div className={`log-line ${log.kind}`} key={i}><span className="log-prefix">{log.kind === "success" ? "✓" : log.kind === "warn" ? "!" : "›"}</span>{log.text}</div>)}
-              {tab === "logs" && <div className="empty-state">Logi BLE pojawią się tutaj po implementacji połączenia.</div>}
+              {tab === "logs" && <div className="empty-state">Połączenie BLE działa; strumieniowanie logów runtime nie jest jeszcze podłączone.</div>}
             </div>
           </div>
           <footer className="statusbar"><div><span className="dot green"/> Gotowy</div><div>Ln {lineCount}, Col 1 <span className="status-sep"/> UTF-8 <span className="status-sep"/> Rust</div></footer>
