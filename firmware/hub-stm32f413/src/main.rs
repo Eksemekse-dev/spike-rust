@@ -209,7 +209,12 @@ pub unsafe extern "C" fn Reset() -> ! {
 
 #[no_mangle]
 pub unsafe extern "C" fn SysTick() {
-    MS_TICKS.fetch_add(1, Ordering::Relaxed);
+    let ticks = MS_TICKS.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    // Poll in the 1 ms system tick so a tight user-program loop cannot block
+    // the physical power button. ADC1 is configured before SysTick is enabled.
+    if ticks % 10 == 0 {
+        Stm32f413Hub::poll_power_button();
+    }
 }
 
 #[no_mangle]
@@ -543,13 +548,7 @@ impl HubIo for Stm32f413Hub {
 
     fn sleep_ms(&mut self, ms: u32) {
         let start = MS_TICKS.load(Ordering::Relaxed);
-        let mut last_button_poll = start;
         while MS_TICKS.load(Ordering::Relaxed).wrapping_sub(start) < ms {
-            let now = MS_TICKS.load(Ordering::Relaxed);
-            if now.wrapping_sub(last_button_poll) >= 10 {
-                last_button_poll = now;
-                unsafe { Self::poll_power_button() };
-            }
             unsafe { asm!("wfi", options(nomem, nostack)) };
         }
     }
