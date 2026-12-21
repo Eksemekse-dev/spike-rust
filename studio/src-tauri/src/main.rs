@@ -440,7 +440,7 @@ fn main() {
     tauri::Builder::default()
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
-            scan_hubs,
+            compile_source,\n            scan_hubs,
             connect_hub,
             disconnect_hub,
             upload_program,
