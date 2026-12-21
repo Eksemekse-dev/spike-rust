@@ -270,11 +270,12 @@ fn export_binary_file(filename: String, data: Vec<u8>) -> Result<String, String>
 
 fn dirs_next_fallback() -> PathBuf {
     if let Some(userprofile) = std::env::var_os("USERPROFILE") {
-        let p = PathBuf::from(userprofile).join("Desktop");
-        if p.exists() {
-            return p;
+        let base = PathBuf::from(userprofile);
+        let desktop = base.join("Desktop");
+        if desktop.exists() {
+            return desktop;
         }
-        return PathBuf::from(userprofile);
+        return base;
     }
     if let Some(home) = std::env::var_os("HOME") {
         return PathBuf::from(home);
