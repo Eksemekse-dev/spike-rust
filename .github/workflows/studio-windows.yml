@@ -37,6 +37,8 @@ jobs:
       - name: Test SPIKE Prime protocol crate
         working-directory: .
         run: cargo test --manifest-path crates/spike-prime-protocol/Cargo.toml
+      - name: Check native Windows backend
+        run: cargo check --manifest-path src-tauri/Cargo.toml
       - name: Build frontend
         working-directory: studio
         run: npm run build
