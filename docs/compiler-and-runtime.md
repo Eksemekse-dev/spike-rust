@@ -1,37 +1,17 @@
-# SpikeRust compiler and runtime boundary
+# SpikeRust Native Compiler & Firmware Runtime
 
-## Target: LEGO SPIKE Prime large hub (set 45601)
+## Native `SPRB` pipeline (zero MicroPython)
+`crates/spike-rust-compiler` compiles SpikeRust directly into an `SPRB` binary image (`compile_native`), targeting the VM embedded inside `firmware/hub-stm32f413`:
 
-The large hub runs LEGO's MicroPython-based operating environment and exposes six LPF2 ports, a 5x5 monochrome light matrix, built-in motion sensing, buttons, and sound. SpikeRust therefore does not claim that a general Rust compiler can currently produce native code for the stock hub firmware.
+- **Binary container:** 24-byte `SPRB` header (`magic = "SPRB"`, `version = 1`, `arch = 0x413F`, `code_len`, `const_len`, IEEE `crc32`), followed by fixed 8-byte VM instructions and UTF-8 string constant pool.
+- **Supported SpikeRust syntax:**
+  - `hub::log("text");`, `hub::log_var("label", var);`
+  - `motor::run(Port::A, speed);`, `motor::stop(Port::A);`
+  - `sensor::distance_mm(Port::B)`, `sensor::force_n(Port::C)`, `sensor::color(Port::D)`, `sensor::reflection(Port::E)`
+  - `light::write("TEXT");`, `light::pixel(x, y, brightness);`, `light::clear();`
+  - `sleep_ms(ms);`
+  - `let x = ...;`, `x += ...;`, `x -= ...;`, `for _ in a..b { ... }`, `loop { ... }`, `if ... { ... }`, `break;`
+- **Hardware execution:** `spikerust-hub` loads a valid `SPRB` image from user Flash Sector 11 (`0x080E_0000`) or falls back to the built-in heartbeat program, executing instructions via `Stm32f413Hub` (`HubIo` implementation).
 
-## First compiler milestone
-
-`crates/spike-rust-compiler` is a small, deliberately restricted source-to-source compiler. It accepts a documented Rust-like subset and emits a standalone MicroPython program using the hub's existing modules. Supported statements in this first milestone:
-
-- `hub::log("text");`
-- `motor::run(Port::A, 50);`
-- `motor::stop(Port::A);`
-- `sensor::distance_mm(Port::B);`
-- `sensor::force_n(Port::C);`
-- `sensor::color(Port::D);`
-- `sensor::reflection(Port::E);
-- `light::write("TEXT");`
-- `sleep_ms(250);`
-
-The compiler rejects unsupported syntax rather than silently generating incorrect output. It is not rustc, does not support arbitrary Rust crates, ownership, generics, traits, or async Rust, and it does not yet upload or run the generated program from the Studio UI.
-
-## Runtime and hardware abstraction
-
-`firmware/runtime-core` defines a `no_std`, hardware-independent contract for six ports, validated motor commands, typed sensor values, 5x5 light commands, and a `HubIo` trait. It is a portable foundation for later native firmware work, not a board support package and not a flashable binary.
-
-The first compiler output uses LEGO's documented MicroPython modules on the stock hub. This avoids replacing the hub operating system merely to test basic motors, lights, and timing.
-
-## Firmware status
-
-No custom firmware image or firmware installer is produced by this milestone. Before implementing a board-specific HAL or update path, the project must validate the exact MCU and board revision, memory map, bootloader behavior, signed/unsigned image requirements, and a tested recovery process. Program upload over BLE is not firmware flashing.
-
-## References
-
-- LEGO SPIKE Prime technical specifications: https://www.lego.com/en-us/service/help-topics/article/lego-education-spike-prime-technical-specifications
-- LEGO SPIKE Prime public communication protocol: https://lego.github.io/spike-prime-docs/
-- The hub's MicroPython API is supplied by the LEGO firmware; SpikeRust does not copy Pybricks source code.
+## USB DFU flashing
+`studio/src-tauri` builds `spikerust-hub` via `build.rs`, packages `.bin` + `.dfu` via `firmware-packager`, embeds them with `include_bytes!`, and flashes STM32/LEGO DFU devices (`0694:0008` / `0483:DF11`) directly over USB using `nusb` (STM32 DfuSe commands: sector erase `0x41`, set address `0x21`, 2048 B `DFU_DNLOAD`, `DFU_GETSTATUS` polling, manifest reset).

@@ -1,0 +1,15 @@
+[package]
+name = "spikerust-hub"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "Native bare-metal ARM Cortex-M4F firmware for LEGO SPIKE Prime (STM32F413)"
+
+[dependencies]
+spikerust-runtime-core = { path = "../runtime-core" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+debug = false
+panic = "abort"

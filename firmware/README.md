@@ -1,35 +1,19 @@
-# SPIKE Prime Rust firmware — development plan
+# SpikeRust Native Hub Firmware (`thumbv7em-none-eabihf`)
 
-This directory is the home for an original Rust firmware/runtime. It is not yet a flashable firmware image.
+This directory contains the native `#![no_std]` runtime and STM32F413VGT6 firmware for the LEGO SPIKE Prime Large Hub — without MicroPython.
 
-## Hardware target
+- `runtime-core/`: portable `no_std` crate defining the `SPRB` binary header, IEEE CRC-32 validation, compact 8-byte instruction set, deterministic `Vm`, and `HubIo` hardware trait.
+- `hub-stm32f413/`: bare-metal ARM Cortex-M4F firmware linked at `0x0800_8000` (preserving the 32 KB bootloader at `0x0800_0000..0x0800_7FFF`), with user `SPRB` program storage at `0x080E_0000` (Sector 11, 128 KB) and fallback to `BUILTIN_HEARTBEAT_SPRB`.
 
-Initial target: LEGO SPIKE Prime Hub (large hub). LEGO's public technical specification identifies an Arm Cortex-M4-class processor, but this repository does not yet establish the exact MCU, board revision, memory map, linker layout, boot chain, or peripheral pin map. Those must be verified before selecting a HAL, linker script, or flashing image.
+## Building `.elf`, `.bin`, and `.dfu`
+```sh
+rustup target add thumbv7em-none-eabihf
+cargo build --manifest-path firmware/hub-stm32f413/Cargo.toml --target thumbv7em-none-eabihf --release
+cargo run --manifest-path crates/firmware-packager/Cargo.toml -- \
+  firmware/hub-stm32f413/target/thumbv7em-none-eabihf/release/spikerust-hub \
+  spikerust-hub.bin \
+  spikerust-hub.dfu
+```
 
-## Current portable runtime core
-
-`runtime-core/` now contains a small `no_std` crate with typed ports A–F, validated motor speed commands, typed sensor value representations, 5x5 light-matrix command validation, and a `HubIo` trait. It has host-side unit tests. It does not contain a board driver, scheduler, peripheral implementation, linker script, or firmware image.
-
-The Studio compiler milestone targets the stock MicroPython firmware first; it does not depend on replacing HubOS.
-
-## Planned layers
-
-1. Portable runtime core: program lifecycle, cooperative task scheduler, time abstractions, typed motor/sensor commands, and structured logs. Keep this layer testable on a desktop host.
-2. Board support package: clocks, GPIO, timers/PWM, UART/LPF2, IMU, buttons, display, battery, and USB. Implement only after the exact silicon and board revision are verified.
-3. Hub protocol: independent host/hub transport implementation. The desktop-side LEGO SPIKE Prime BLE message framing is being implemented in crates/spike-prime-protocol.
-4. Program execution: Rust user programs compiled for a verified no_std target and linked against a documented SpikeRust API.
-5. Update path: separate update component with image validation, compatibility checks, backup/restore guidance, and recovery handling.
-
-## Safety and compatibility rules
-
-- Never flash an image unless its board target, size, checksum, and version metadata match the connected hub.
-- Keep the user's existing firmware backup before any destructive update.
-- Do not treat the LEGO BLE program-transfer protocol as a firmware bootloader.
-- Do not assume Pybricks firmware images, bootloader metadata, or private implementation details are compatible with this project.
-- Until a verified board support package and update format exist, the IDE must show firmware installation as unavailable rather than attempting a write.
-
-## References
-
-- LEGO SPIKE Prime communication protocol: https://lego.github.io/spike-prime-docs/
-- LEGO SPIKE Prime technical specifications: https://www.lego.com/en-us/service/help-topics/article/lego-education-spike-prime-technical-specifications
-- Pybricks documentation is used only to compare user-facing capabilities and workflows. No Pybricks source code is copied.
+## Hardware notice
+Firmware binaries compile cleanly and pass VM/format tests on host, while live board-level validation on physical LEGO SPIKE Prime hardware remains pending physical hub testing.
