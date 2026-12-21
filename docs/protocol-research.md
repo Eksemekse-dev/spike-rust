@@ -16,9 +16,10 @@ The Windows host implements:
 - GATT connection to a selected discovered peripheral;
 - service and characteristic discovery;
 - TX notification subscription;
-- InfoRequest transmission and InfoResponse parsing with an eight-second timeout.
+- InfoRequest transmission and InfoResponse parsing with an eight-second timeout;
+- a background notification reader that forwards ConsoleNotification messages to the Studio event bus.
 
-The InfoResponse limits are parsed and surfaced to the UI. The current connection code does not yet retain a full bidirectional notification task after the handshake, so runtime console logs are not streamed yet.
+The InfoResponse limits are parsed and surfaced to the UI. The host currently uses the handshake for connection validation; the full upload transaction workflow is not implemented.
 
 ## Message encoding
 
@@ -42,15 +43,16 @@ Implemented in code:
 - packet splitting and InfoRequest construction;
 - InfoResponse parsing;
 - initial Windows BLE scanning and device listing;
-- GATT connection, TX notification subscription, and the InfoRequest/InfoResponse handshake.
+- GATT connection, TX notification subscription, and the InfoRequest/InfoResponse handshake;
+- background forwarding of ConsoleNotification text to the UI.
 
 Not implemented:
-- persistent notification routing and live console logs;
-- request/response matching for operations beyond the initial handshake;
-- full program upload, CRC32 transfer workflow, and program-flow operations;
-- decoding all device notifications;
+- program upload, CRC32 transfer workflow, and program-flow operations;
+- persistent decoding of sensor/device notifications;
 - USB DFU firmware installation;
 - target-specific Rust compilation or a flashable custom firmware.
+
+The notification stream currently forwards console text only. It is not yet a complete runtime telemetry implementation.
 
 ## Firmware vs. program deployment
 
