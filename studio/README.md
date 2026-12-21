@@ -4,11 +4,11 @@ Windows desktop IDE for the `Eksemekse-dev/spike-rust` project.
 
 ## Current status
 
-The app contains a React/Monaco editing workspace and a Tauri native backend. The backend now has an initial Windows BLE discovery command that filters advertisements by the public SPIKE Prime GATT service UUID. The UI can run the scan and list matching devices.
+The app contains a React/Monaco editing workspace and a Tauri native backend. The backend implements Windows BLE discovery filtered by the public SPIKE Prime GATT service UUID, connection to a selected hub, GATT characteristic discovery, TX notification subscription, and the initial InfoRequest/InfoResponse handshake. The UI can list matching devices, connect, display firmware version and negotiated packet/chunk limits, and disconnect.
 
-The independent Rust protocol crate is linked into the native app. It implements SPIKE frame encoding/decoding, incremental frame assembly, packet splitting, InfoRequest creation, and InfoResponse parsing.
+The independent Rust protocol crate implements SPIKE frame encoding/decoding, incremental frame assembly, packet splitting, InfoRequest creation, and InfoResponse parsing.
 
-**Important boundary:** BLE scanning is implemented in code, but connecting to a selected hub, subscribing to TX notifications, exchanging the InfoRequest/InfoResponse handshake, program upload, BLE log streaming, USB DFU, target compilation, and firmware installation are not yet implemented. A discovered hub is not yet a connected hub.
+**Important boundary:** the connection and handshake are implemented in code but have not yet been validated against a physical SPIKE Prime hub. Persistent BLE notification routing, runtime console logs, program upload, program execution, USB DFU, target compilation, and firmware installation are not yet implemented. A successful handshake is not evidence that user programs can be uploaded or run.
 
 ## Development
 
@@ -29,7 +29,7 @@ npm run tauri build
 ## Architecture
 
 - `src/`: React + Monaco editor UI.
-- `src-tauri/`: native Windows host integration and BLE discovery.
+- `src-tauri/`: native Windows host integration and BLE discovery/connection.
 - `../../crates/spike-prime-protocol/`: independent protocol codec and frame handling.
 - `../firmware/`: firmware architecture plan; not a flashable image.
 
