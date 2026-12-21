@@ -36,6 +36,18 @@ const GPIO_BSRR_OFF: usize = 0x18;
 const GPIO_AFRL_OFF: usize = 0x20;
 const GPIO_AFRH_OFF: usize = 0x24;
 
+// ADC1 inputs used by the SPIKE Prime center power-button resistor ladder.
+const ADC1_BASE: usize = 0x4001_2000;
+const ADC_COMMON_CCR: usize = 0x4001_2304;
+const ADC_SR_OFF: usize = 0x00;
+const ADC_CR1_OFF: usize = 0x04;
+const ADC_CR2_OFF: usize = 0x08;
+const ADC_SMPR1_OFF: usize = 0x0C;
+const ADC_SMPR2_OFF: usize = 0x10;
+const ADC_SQR1_OFF: usize = 0x2C;
+const ADC_SQR3_OFF: usize = 0x34;
+const ADC_DR_OFF: usize = 0x4C;
+
 // Peripherals matching Pybricks lib/pbio/platform/prime_hub_f4/platform.c
 const SPI1_BASE: usize = 0x4001_3000;
 const TIM1_BASE: usize = 0x4001_0000;
@@ -68,6 +80,7 @@ pub static FW_INFO: LegoFwInfo = FW_INFO_VALUE;
 pub static FW_INFO2: LegoFwInfo = FW_INFO_VALUE;
 
 static MS_TICKS: AtomicU32 = AtomicU32::new(0);
+static POWER_BUTTON_HELD_AT: AtomicU32 = AtomicU32::new(u32::MAX);
 
 #[link_section = ".vector_table.reset_vector"]
 #[no_mangle]
@@ -196,7 +209,12 @@ pub unsafe extern "C" fn Reset() -> ! {
 
 #[no_mangle]
 pub unsafe extern "C" fn SysTick() {
-    MS_TICKS.fetch_add(1, Ordering::Relaxed);
+    let ticks = MS_TICKS.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    // Poll in the 1 ms system tick so a tight user-program loop cannot block
+    // the physical power button. ADC1 is configured before SysTick is enabled.
+    if ticks % 10 == 0 {
+        Stm32f413Hub::poll_power_button();
+    }
 }
 
 #[no_mangle]
@@ -286,6 +304,9 @@ impl Stm32f413Hub {
         let apb2 = read_volatile(RCC_APB2ENR as *const u32);
         write_volatile(RCC_APB2ENR as *mut u32, apb2 | (1 << 0) | (1 << 12) | (1 << 14));
 
+        // Initialize ADC1 for the center power-button resistor ladder (PC4 / channel 14).
+        Self::init_button_adc();
+
         // Configure SysTick for 1ms tick on 16 MHz HSI clock
         write_volatile(SYST_RVR as *mut u32, 16_000 - 1);
         write_volatile(SYST_CVR as *mut u32, 0);
@@ -345,6 +366,81 @@ impl Stm32f413Hub {
         hub.set_tlc_channel(7, 0x2200);
         hub.flush_tlc_grayscale();
         hub
+    }
+
+    unsafe fn init_button_adc() {
+        // The SPIKE Prime center button is on resistor ladder DEV_0:
+        // PC4 -> ADC1_IN14. Use the same 12-bit thresholds as Pybricks.
+        let apb2 = read_volatile(RCC_APB2ENR as *const u32);
+        write_volatile(RCC_APB2ENR as *mut u32, apb2 | (1 << 8));
+
+        for (port, pin) in [(GPIOC_BASE, 4u32), (GPIOA_BASE, 1u32)] {
+            let shift = pin * 2;
+            let moder = read_volatile((port + GPIO_MODER_OFF) as *const u32);
+            write_volatile(
+                (port + GPIO_MODER_OFF) as *mut u32,
+                (moder & !(0b11 << shift)) | (0b11 << shift),
+            );
+        }
+
+        // ADC clock = PCLK2 / 4. Configure long sampling times for the
+        // high-impedance resistor ladder and single-channel conversions.
+        let ccr = read_volatile(ADC_COMMON_CCR as *const u32);
+        write_volatile(ADC_COMMON_CCR as *mut u32, (ccr & !(0b11 << 16)) | (0b01 << 16));
+        write_volatile((ADC1_BASE + ADC_CR1_OFF) as *mut u32, 0);
+        write_volatile((ADC1_BASE + ADC_CR2_OFF) as *mut u32, 0);
+        let smpr1 = read_volatile((ADC1_BASE + ADC_SMPR1_OFF) as *const u32);
+        write_volatile(
+            (ADC1_BASE + ADC_SMPR1_OFF) as *mut u32,
+            (smpr1 & !(0b111 << 12)) | (0b111 << 12), // channel 14, 480 cycles
+        );
+        let smpr2 = read_volatile((ADC1_BASE + ADC_SMPR2_OFF) as *const u32);
+        write_volatile(
+            (ADC1_BASE + ADC_SMPR2_OFF) as *mut u32,
+            (smpr2 & !(0b111 << 3)) | (0b111 << 3), // channel 1, 480 cycles
+        );
+        write_volatile((ADC1_BASE + ADC_SQR1_OFF) as *mut u32, 0);
+        write_volatile((ADC1_BASE + ADC_SQR3_OFF) as *mut u32, 14);
+        write_volatile((ADC1_BASE + ADC_CR2_OFF) as *mut u32, 1); // ADON
+    }
+
+    unsafe fn read_button_adc(channel: u32) -> Option<u16> {
+        write_volatile((ADC1_BASE + ADC_SQR3_OFF) as *mut u32, channel & 0x1F);
+        write_volatile((ADC1_BASE + ADC_CR2_OFF) as *mut u32, (1 << 0) | (1 << 30));
+        let mut timeout = 100_000u32;
+        while read_volatile((ADC1_BASE + ADC_SR_OFF) as *const u32) & (1 << 1) == 0 {
+            if timeout == 0 {
+                return None;
+            }
+            timeout -= 1;
+            core::hint::spin_loop();
+        }
+        Some(read_volatile((ADC1_BASE + ADC_DR_OFF) as *const u32) as u16)
+    }
+
+    unsafe fn poll_power_button() {
+        // Pybricks resistor-ladder DEV_0 levels for the SPIKE Prime hub.
+        // CH_1 is the center button; inputs are active-low.
+        let pressed = Self::read_button_adc(14).is_some_and(|value| {
+            (value <= 3142 && value > 2634) || (value <= 2209 && value > 1800)
+        });
+        let now = MS_TICKS.load(Ordering::Relaxed);
+        if pressed {
+            let held_at = POWER_BUTTON_HELD_AT.load(Ordering::Relaxed);
+            if held_at == u32::MAX {
+                POWER_BUTTON_HELD_AT.store(now, Ordering::Relaxed);
+            } else if now.wrapping_sub(held_at) >= 10_000 {
+                // Stop external port power first, then release the hardware
+                // power latch. The hub turns fully off when PA13 goes low.
+                gpio_write(GPIOA_BASE, 14, false);
+                gpio_write(GPIOA_BASE, 13, false);
+                loop {
+                    asm!("wfi", options(nomem, nostack));
+                }
+            }
+        } else {
+            POWER_BUTTON_HELD_AT.store(u32::MAX, Ordering::Relaxed);
+        }
     }
 
     unsafe fn init_pwm_timer(tim_base: usize, has_bdtr: bool) {
