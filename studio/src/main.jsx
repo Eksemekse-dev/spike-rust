@@ -20,7 +20,10 @@ fn main() {
 }`;
 
 function App() {
-  const [code, setCode] = useState(starter);\n  const [generatedProgram, setGeneratedProgram] = useState("");\n  const [compiling, setCompiling] = useState(false);\n  const [uploading, setUploading] = useState(false);
+  const [code, setCode] = useState(starter);
+  const [generatedProgram, setGeneratedProgram] = useState("");
+  const [compiling, setCompiling] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [activeFile, setActiveFile] = useState("main.rs");
   const [tab, setTab] = useState("terminal");
   const [hubs, setHubs] = useState([]);
