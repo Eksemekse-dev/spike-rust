@@ -1,0 +1,9 @@
+[package]
+name = "spike-prime-protocol"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Independent Rust implementation of documented LEGO SPIKE Prime BLE framing"
+
+[lib]
+path = "src/lib.rs"
