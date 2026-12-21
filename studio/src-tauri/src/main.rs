@@ -5,7 +5,7 @@ mod dfu;
 use btleplug::api::{
     Central, CharPropFlags, Manager as _, Peripheral as _, ScanFilter, WriteType,
 };
-use btleplug::platform::{Manager, Peripheral};
+use btleplug::platform::{Manager as BluetoothManager, Peripheral};
 use firmware_packager::{DfUseElement, FLASH_BASE_SPIKE_PRIME};
 use futures::StreamExt;
 use serde::Serialize;
@@ -437,7 +437,7 @@ fn dirs_next_fallback() -> PathBuf {
 
 #[tauri::command]
 async fn scan_hubs(state: State<'_, AppState>) -> Result<Vec<HubDevice>, String> {
-    let manager = Manager::new()
+    let manager = BluetoothManager::new()
         .await
         .map_err(|error| format!("Nie można uruchomić Bluetooth LE: {error}"))?;
     let adapters = manager
