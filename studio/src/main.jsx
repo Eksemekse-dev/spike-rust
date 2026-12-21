@@ -476,7 +476,7 @@ function App() {
         </button>
         <div className="top-actions">
           <div className="connection-pill">
-            <span className={`dot ${usbReady ? "green" : connectedHub ? "green" : "gray"}`}/>
+            <span className={`dot ${usbDetected || connectedHub ? "green" : "gray"}`}/>
             {usbReady ? `USB DFU: ${selectedUsb.name}` : usbDetected ? `USB: ${selectedUsb.name} (tryb aplikacji)` : connectedHub ? `BLE: ${connectedHub.name}` : "Hub niepodłączony"}
           </div>
           <button className="icon-button" title="Eksportuj wbudowany firmware .dfu" onClick={exportFirmware}>
