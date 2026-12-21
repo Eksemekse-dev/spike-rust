@@ -27,13 +27,13 @@ The Rust crate provides low/high-priority encoding, frame decoding, incremental 
 
 ## Program upload transaction
 
-The native backend now implements an acknowledged program-upload sequence:
+The native backend contains an experimental acknowledged program-upload sequence (not yet verified against a physical large hub):
 1. ClearSlotRequest for the selected slot. A NACK is tolerated because an empty slot may already be clear.
 2. StartFileUploadRequest with a fixed-width NUL-terminated filename, slot, and whole-file CRC-32.
 3. TransferChunkRequest messages, each carrying the running CRC-32 and chunk length. Each chunk is sent using BLE packets no larger than max_packet_size and waits for TransferChunkResponse before continuing.
 4. Optional ProgramFlowRequest(Start, slot), only when the caller explicitly requests start-after-upload.
 
-Every response is checked for its message type, two-byte status payload, and ACK/NACK status. Request timeouts are reported. Upload progress and completion are forwarded to the Studio UI.
+The implementation currently expects a two-byte status response for these requests. These payload assumptions, ClearSlot behavior, CRC/chunk semantics, and response ordering still require validation against the public protocol reference and a physical large hub. Request timeouts are reported. Upload progress and completion are forwarded to the Studio UI.
 
 The protocol crate creates the upload payload plan and uses chunks no larger than max_chunk_size. Non-final chunks are kept four-byte aligned so the running CRC, which pads each CRC call to a four-byte boundary, matches the whole-file checksum. The last chunk may be shorter.
 
