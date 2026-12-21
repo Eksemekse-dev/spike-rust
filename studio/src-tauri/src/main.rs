@@ -10,8 +10,8 @@ use firmware_packager::{DfUseElement, FLASH_BASE_SPIKE_PRIME};
 use futures::StreamExt;
 use serde::Serialize;
 use spikerust_runtime_core::crc32_ieee;
-use std::{collections::HashMap, path::PathBuf, sync::Mutex, time::Duration};
-use tauri::{Emitter, State};
+use std::{collections::HashMap, fs, path::{Component, Path, PathBuf}, sync::Mutex, time::Duration};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use uuid::Uuid;
 
@@ -49,6 +49,130 @@ struct HubInfoDto {
     max_message_size: u16,
     max_chunk_size: u16,
     product_group: u16,
+}
+
+#[derive(Debug, Serialize)]
+struct WorkspaceEntry {
+    path: String,
+    name: String,
+    is_dir: bool,
+}
+
+fn workspace_root(app: &AppHandle) -> Result<PathBuf, String> {
+    let root = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("Nie można ustalić katalogu danych aplikacji: {error}"))?
+        .join("projects")
+        .join("spike-native-project");
+    fs::create_dir_all(&root)
+        .map_err(|error| format!("Nie można utworzyć workspace: {error}"))?;
+    Ok(root)
+}
+
+fn workspace_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let relative_path = Path::new(relative);
+    if relative.trim().is_empty()
+        || relative_path.is_absolute()
+        || relative_path.components().any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err("Ścieżka musi być względna i nie może zawierać '..'.".into());
+    }
+    Ok(root.join(relative_path))
+}
+
+fn collect_workspace_entries(
+    root: &Path,
+    directory: &Path,
+    entries: &mut Vec<WorkspaceEntry>,
+) -> Result<(), String> {
+    let mut children = fs::read_dir(directory)
+        .map_err(|error| format!("Nie można odczytać katalogu workspace: {error}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("Nie można odczytać wpisu workspace: {error}"))?;
+    children.sort_by_key(|entry| entry.file_name());
+    for child in children {
+        let kind = child.file_type().map_err(|error| error.to_string())?;
+        if kind.is_symlink() {
+            continue;
+        }
+        let path = child.path();
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|error| error.to_string())?
+            .to_string_lossy()
+            .replace('\\\\', "/");
+        entries.push(WorkspaceEntry {
+            path: relative,
+            name: child.file_name().to_string_lossy().into_owned(),
+            is_dir: kind.is_dir(),
+        });
+        if kind.is_dir() {
+            collect_workspace_entries(root, &path, entries)?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn workspace_list(app: AppHandle) -> Result<Vec<WorkspaceEntry>, String> {
+    let root = workspace_root(&app)?;
+    let mut entries = Vec::new();
+    collect_workspace_entries(&root, &root, &mut entries)?;
+    Ok(entries)
+}
+
+#[tauri::command]
+fn workspace_read_file(app: AppHandle, path: String) -> Result<String, String> {
+    let root = workspace_root(&app)?;
+    let target = workspace_path(&root, &path)?;
+    let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
+    let canonical_target = target.canonicalize()
+        .map_err(|error| format!("Nie można otworzyć pliku {path}: {error}"))?;
+    if !canonical_target.starts_with(&canonical_root) || !canonical_target.is_file() {
+        return Err("Plik znajduje się poza workspace lub nie jest zwykłym plikiem.".into());
+    }
+    fs::read_to_string(canonical_target)
+        .map_err(|error| format!("Nie można odczytać pliku {path}: {error}"))
+}
+
+#[tauri::command]
+fn workspace_write_file(app: AppHandle, path: String, content: String) -> Result<(), String> {
+    let root = workspace_root(&app)?;
+    let target = workspace_path(&root, &path)?;
+    let parent = target.parent().ok_or_else(|| "Nieprawidłowa ścieżka pliku.".to_string())?;
+    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
+    let canonical_parent = parent.canonicalize().map_err(|error| error.to_string())?;
+    if !canonical_parent.starts_with(&canonical_root) {
+        return Err("Zapis poza workspace jest zabroniony.".into());
+    }
+    fs::write(&target, content)
+        .map_err(|error| format!("Nie można zapisać pliku {path}: {error}"))
+}
+
+#[tauri::command]
+fn workspace_create_entry(app: AppHandle, path: String, is_dir: bool) -> Result<(), String> {
+    let root = workspace_root(&app)?;
+    let target = workspace_path(&root, &path)?;
+    if is_dir {
+        fs::create_dir(&target)
+            .map_err(|error| format!("Nie można utworzyć folderu {path}: {error}"))?;
+    } else {
+        let parent = target.parent().ok_or_else(|| "Nieprawidłowa ścieżka pliku.".to_string())?;
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
+        let canonical_parent = parent.canonicalize().map_err(|error| error.to_string())?;
+        if !canonical_parent.starts_with(&canonical_root) {
+            return Err("Utworzenie pliku poza workspace jest zabronione.".into());
+        }
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .map_err(|error| format!("Nie można utworzyć pliku {path}: {error}"))?;
+    }
+    Ok(())
 }
 
 impl From<spike_prime_protocol::HubInfo> for HubInfoDto {
@@ -646,6 +770,10 @@ fn main() {
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             get_embedded_firmware_info,
+            workspace_list,
+            workspace_read_file,
+            workspace_write_file,
+            workspace_create_entry,
             compile_source,
             scan_usb_devices,
             flash_embedded_firmware,
