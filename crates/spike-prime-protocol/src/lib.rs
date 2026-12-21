@@ -16,6 +16,8 @@ pub const MSG_PROGRAM_FLOW_REQUEST: u8 = 0x1E;
 pub const MSG_CONSOLE_NOTIFICATION: u8 = 0x21;
 pub const MSG_DEVICE_NOTIFICATION_REQUEST: u8 = 0x28;
 pub const MSG_DEVICE_NOTIFICATION: u8 = 0x3C;
+pub const PROGRAM_ACTION_START: u8 = 0x00;
+pub const PROGRAM_ACTION_STOP: u8 = 0x01;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -27,6 +29,10 @@ pub enum ProtocolError {
     InvalidPacketSize,
     FrameTooLarge,
     PrioritySyncError,
+    InvalidProgramSlot(u8),
+    InvalidFileName,
+    InvalidChunkSize,
+    ChunkTooLarge,
 }
 
 impl fmt::Display for ProtocolError {
@@ -40,6 +46,10 @@ impl fmt::Display for ProtocolError {
             Self::InvalidPacketSize => write!(f, "maximum BLE packet size must be greater than zero"),
             Self::FrameTooLarge => write!(f, "SPIKE frame exceeded the configured buffer limit"),
             Self::PrioritySyncError => write!(f, "unexpected high-priority start delimiter"),
+            Self::InvalidProgramSlot(v) => write!(f, "invalid SPIKE program slot: {v}"),
+            Self::InvalidFileName => write!(f, "file name must be 1..31 UTF-8 bytes and contain no NUL"),
+            Self::InvalidChunkSize => write!(f, "SPIKE maximum chunk size must be at least four bytes"),
+            Self::ChunkTooLarge => write!(f, "transfer chunk exceeds the uint16 payload length"),
         }
     }
 }
@@ -167,6 +177,101 @@ impl HubInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Priority { High, Low }
 
+
+/// Calculates the SPIKE Prime CRC-32. The input is zero-padded to a
+/// four-byte boundary before applying the reflected IEEE CRC-32 polynomial.
+/// `previous` allows callers to continue a running checksum across chunks.
+pub fn crc32_spike(data: &[u8], previous: u32) -> u32 {
+    let mut crc = !previous;
+    let padding = (4 - (data.len() % 4)) % 4;
+    for byte in data.iter().copied().chain(core::iter::repeat(0).take(padding)) {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+/// Builds the StartFileUploadRequest payload (before frame encoding).
+pub fn start_file_upload_payload(
+    file_name: &str,
+    slot: u8,
+    file_data: &[u8],
+) -> Result<Vec<u8>, ProtocolError> {
+    if slot >= 20 { return Err(ProtocolError::InvalidProgramSlot(slot)); }
+    let name = file_name.as_bytes();
+    if name.is_empty() || name.len() > 31 || name.contains(&0) {
+        return Err(ProtocolError::InvalidFileName);
+    }
+
+    let mut payload = Vec::with_capacity(38);
+    payload.push(MSG_START_FILE_UPLOAD_REQUEST);
+    let mut name_field = [0u8; 32];
+    name_field[..name.len()].copy_from_slice(name);
+    payload.extend_from_slice(&name_field);
+    payload.push(slot);
+    payload.extend_from_slice(&crc32_spike(file_data, 0).to_le_bytes());
+    Ok(payload)
+}
+
+/// Builds one TransferChunkRequest payload (before frame encoding).
+pub fn transfer_chunk_payload(chunk: &[u8], running_crc: u32) -> Result<Vec<u8>, ProtocolError> {
+    if chunk.len() > u16::MAX as usize { return Err(ProtocolError::ChunkTooLarge); }
+    let mut payload = Vec::with_capacity(7 + chunk.len());
+    payload.push(MSG_TRANSFER_CHUNK_REQUEST);
+    payload.extend_from_slice(&running_crc.to_le_bytes());
+    payload.extend_from_slice(&(chunk.len() as u16).to_le_bytes());
+    payload.extend_from_slice(chunk);
+    Ok(payload)
+}
+
+/// Creates a complete, validated file-upload plan. Non-final chunks are kept
+/// four-byte aligned so the running CRC matches the checksum of the padded file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadPlan {
+    pub start_payload: Vec<u8>,
+    pub transfer_payloads: Vec<Vec<u8>>,
+    pub final_crc32: u32,
+    pub total_bytes: usize,
+}
+
+pub fn build_upload_plan(
+    file_name: &str,
+    slot: u8,
+    file_data: &[u8],
+    max_chunk_size: u16,
+) -> Result<UploadPlan, ProtocolError> {
+    if max_chunk_size < 4 { return Err(ProtocolError::InvalidChunkSize); }
+    let chunk_size = (usize::from(max_chunk_size) / 4) * 4;
+    let final_crc32 = crc32_spike(file_data, 0);
+    let start_payload = start_file_upload_payload(file_name, slot, file_data)?;
+    let mut transfer_payloads = Vec::new();
+    let mut running_crc = 0u32;
+
+    for chunk in file_data.chunks(chunk_size) {
+        running_crc = crc32_spike(chunk, running_crc);
+        transfer_payloads.push(transfer_chunk_payload(chunk, running_crc)?);
+    }
+
+    debug_assert_eq!(running_crc, final_crc32);
+    Ok(UploadPlan {
+        start_payload,
+        transfer_payloads,
+        final_crc32,
+        total_bytes: file_data.len(),
+    })
+}
+
+/// Builds a ProgramFlowRequest payload. Slot indices are 0 through 19.
+pub fn program_flow_payload(action: u8, slot: u8) -> Result<Vec<u8>, ProtocolError> {
+    if slot >= 20 { return Err(ProtocolError::InvalidProgramSlot(slot)); }
+    if action != PROGRAM_ACTION_START && action != PROGRAM_ACTION_STOP {
+        return Err(ProtocolError::InvalidCodeWord(action));
+    }
+    Ok(vec![MSG_PROGRAM_FLOW_REQUEST, action, slot])
+}
+
 /// Incremental decoder for arbitrary BLE notification boundaries. It preserves
 /// an interrupted low-priority frame while a high-priority frame is received.
 pub struct FrameAssembler {
@@ -287,6 +392,43 @@ mod tests {
         assert_eq!(info.max_chunk_size, 10);
         assert_eq!(info.product_group, 0);
     }
+
+    #[test]
+    fn spike_crc32_uses_four_byte_zero_padding() {
+        assert_eq!(crc32_spike(b"123456789", 0), 0x77D5_5834);
+    }
+    #[test]
+    fn upload_plan_has_aligned_running_crc_and_chunk_payloads() {
+        let data = b"abcdefghijklmnopqrst";
+        let plan = build_upload_plan("main.py", 3, data, 9).unwrap();
+        assert_eq!(plan.total_bytes, data.len());
+        assert_eq!(plan.final_crc32, crc32_spike(data, 0));
+        assert_eq!(plan.transfer_payloads.len(), 3);
+        assert_eq!(u16::from_le_bytes([plan.transfer_payloads[0][5], plan.transfer_payloads[0][6]]), 8);
+        assert_eq!(u16::from_le_bytes([plan.transfer_payloads[1][5], plan.transfer_payloads[1][6]]), 8);
+        assert_eq!(u16::from_le_bytes([plan.transfer_payloads[2][5], plan.transfer_payloads[2][6]]), 4);
+        assert_eq!(u32::from_le_bytes(plan.transfer_payloads[2][1..5].try_into().unwrap()), plan.final_crc32);
+    }
+    #[test]
+    fn upload_request_has_fixed_filename_field_and_crc() {
+        let payload = start_file_upload_payload("main.py", 2, b"abc").unwrap();
+        assert_eq!(payload.len(), 38);
+        assert_eq!(payload[0], MSG_START_FILE_UPLOAD_REQUEST);
+        assert_eq!(&payload[1..9], b"main.py\0");
+        assert_eq!(payload[33], 2);
+        assert_eq!(u32::from_le_bytes(payload[34..38].try_into().unwrap()), crc32_spike(b"abc", 0));
+    }
+    #[test]
+    fn upload_plan_rejects_invalid_slot_and_too_small_chunk_size() {
+        assert_eq!(build_upload_plan("main.py", 20, b"x", 8), Err(ProtocolError::InvalidProgramSlot(20)));
+        assert_eq!(build_upload_plan("main.py", 0, b"x", 3), Err(ProtocolError::InvalidChunkSize));
+    }
+    #[test]
+    fn program_flow_payload_checks_slot() {
+        assert_eq!(program_flow_payload(PROGRAM_ACTION_START, 4).unwrap(), [MSG_PROGRAM_FLOW_REQUEST, 0, 4]);
+        assert_eq!(program_flow_payload(PROGRAM_ACTION_STOP, 20), Err(ProtocolError::InvalidProgramSlot(20)));
+    }
+
     #[test]
     fn info_request_has_documented_payload() {
         assert_eq!(decode_frame(&info_request_frame()).unwrap(), [MSG_INFO_REQUEST]);
