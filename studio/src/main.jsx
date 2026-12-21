@@ -1,0 +1,151 @@
+import React, { useMemo, useState } from "react";
+import { createRoot } from "react-dom/client";
+import Editor from "@monaco-editor/react";
+import {
+  Activity, Bluetooth, Cable, ChevronDown, CircleHelp, Code2, Cpu,
+  FileCode2, Folder, Play, Plus, Radio, Rocket, Settings2, Terminal,
+  Upload, Usb, Zap
+} from "lucide-react";
+import "./style.css";
+
+const starter = `// SpikeRust — pierwszy program
+// API jest przykładowe; zostanie dopasowane do spike-rust runtime.
+
+use spike_rust::prelude::*;
+
+#[main]
+async fn main() -> Result<()> {
+    let mut motor = Motor::new(Port::A);
+
+    // Uruchom silnik na 1 sekundę
+    motor.run_for(Duration::from_secs(1), 50).await?;
+
+    // Reaguj na wykrycie zielonego koloru
+    let color = ColorSensor::new(Port::B);
+    let light = Light::new(Port::C);
+
+    loop {
+        if color.detected() == Color::Green {
+            light.on(Color::Green);
+            log!("Wykryto zielony!");
+        } else {
+            light.off();
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+`;
+
+function App() {
+  const [code, setCode] = useState(starter);
+  const [activeFile, setActiveFile] = useState("main.rs");
+  const [tab, setTab] = useState("terminal");
+  const [logs, setLogs] = useState([
+    { kind: "muted", text: "SpikeRust Studio 0.1.0 — interfejs developerski" },
+    { kind: "info", text: "Edytor gotowy. Połączenie z hubem nie zostało jeszcze uruchomione." },
+    { kind: "muted", text: "USB: niepodłączono  ·  BLE: niepodłączono" }
+  ]);
+  const lineCount = useMemo(() => code.split("\n").length, [code]);
+
+  const addLog = (text, kind = "info") =>
+    setLogs((old) => [...old, { text, kind }]);
+
+  const saveFile = () => {
+    const blob = new Blob([code], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = activeFile;
+    a.click();
+    URL.revokeObjectURL(url);
+    addLog(`Zapisano lokalny plik ${activeFile}.`, "success");
+  };
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand"><div className="brand-mark"><Zap size={19} fill="currentColor" /></div><span>spike<span className="brand-accent">rust</span></span><span className="studio-tag">STUDIO</span></div>
+        <div className="project-label"><Folder size={15}/> Mój pierwszy projekt <ChevronDown size={14}/></div>
+        <div className="top-actions">
+          <div className="connection-pill"><span className="dot gray"/> Hub niepodłączony</div>
+          <button className="icon-button" title="Ustawienia"><Settings2 size={17}/></button>
+        </div>
+      </header>
+
+      <div className="workspace">
+        <aside className="sidebar">
+          <div className="side-heading">EKSPOLORATOR <Plus size={15}/></div>
+          <div className="tree-root"><Folder size={15} className="folder-icon"/> spike-project</div>
+          <button className="tree-file selected"><FileCode2 size={15}/> main.rs <span className="file-dot"/></button>
+          <button className="tree-file"><FileCode2 size={15}/> Cargo.toml</button>
+          <div className="side-divider"/>
+          <div className="side-heading">URZĄDZENIE</div>
+          <div className="device-card">
+            <div className="device-icon"><Cpu size={21}/></div>
+            <div><strong>SPIKE Prime</strong><small>Hub status: offline</small></div>
+            <span className="dot gray"/>
+          </div>
+          <div className="transport-row"><Usb size={15}/><span>USB</span><span className="status-text">Niepodłączono</span></div>
+          <div className="transport-row"><Bluetooth size={15}/><span>Bluetooth LE</span><span className="status-text">Niepodłączono</span></div>
+          <button className="outline-button connect-button" onClick={() => addLog("Transport USB/BLE wymaga implementacji natywnego backendu.", "warn")}><Cable size={15}/> Połącz hub</button>
+          <div className="side-divider"/>
+          <div className="side-heading">SZYBKI START</div>
+          <button className="resource-link" onClick={() => addLog("Dokumentacja API będzie dodana po ustaleniu interfejsu spike-rust.", "muted")}><CircleHelp size={15}/> Dokumentacja API</button>
+          <button className="resource-link" onClick={() => addLog("Przykłady będą dostępne po ustaleniu docelowego runtime.", "muted")}><Code2 size={15}/> Przykłady Rust</button>
+          <div className="sidebar-bottom"><span className="tiny-orb"/> SpikeRust Studio <span>v0.1.0</span></div>
+        </aside>
+
+        <main className="main-area">
+          <div className="editor-toolbar">
+            <div className="file-tab"><FileCode2 size={15}/> {activeFile}<span className="unsaved">●</span></div>
+            <div className="editor-actions">
+              <span className="language-label">Rust</span>
+              <button className="toolbar-button" onClick={saveFile}>Zapisz <span className="shortcut">Ctrl S</span></button>
+              <button className="run-button" onClick={() => addLog("Kompilowanie jest wyłączone do czasu konfiguracji targetu i toolchain spike-rust.", "warn")}><Play size={14} fill="currentColor"/> Kompiluj</button>
+              <button className="deploy-button" onClick={() => addLog("Wgrywanie programu wymaga działającego transportu USB i protokołu firmware.", "warn")}><Upload size={14}/> Wgraj na hub</button>
+            </div>
+          </div>
+          <div className="editor-wrap">
+            <Editor
+              height="100%"
+              language="rust"
+              theme="vs-dark"
+              value={code}
+              onChange={(value) => setCode(value ?? "")}
+              options={{
+                minimap: { enabled: false },
+                fontSize: 14,
+                fontFamily: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
+                lineNumbers: "on",
+                roundedSelection: false,
+                scrollBeyondLastLine: false,
+                automaticLayout: true,
+                tabSize: 4,
+                padding: { top: 18, bottom: 18 },
+                renderLineHighlight: "all",
+                cursorBlinking: "smooth",
+                smoothScrolling: true
+              }}
+            />
+          </div>
+          <div className="bottom-panel">
+            <div className="panel-tabs">
+              <button className={tab === "terminal" ? "panel-tab active" : "panel-tab"} onClick={() => setTab("terminal")}><Terminal size={14}/> Terminal</button>
+              <button className={tab === "logs" ? "panel-tab active" : "panel-tab"} onClick={() => setTab("logs")}><Activity size={14}/> Logi huba</button>
+              <button className={tab === "problems" ? "panel-tab active" : "panel-tab"} onClick={() => setTab("problems")}><Radio size={14}/> Problemy <span className="count">0</span></button>
+              <button className="clear-button" onClick={() => setLogs([])}>Wyczyść</button>
+            </div>
+            <div className="console">
+              {tab === "problems" ? <div className="empty-state">Brak zgłoszonych problemów.</div> :
+                logs.map((log, i) => <div className={`log-line ${log.kind}`} key={i}><span className="log-prefix">{log.kind === "success" ? "✓" : log.kind === "warn" ? "!" : "›"}</span>{log.text}</div>)}
+              {tab === "logs" && <div className="empty-state">Logi BLE pojawią się tutaj po implementacji połączenia.</div>}
+            </div>
+          </div>
+          <footer className="statusbar"><div><span className="dot green"/> Gotowy</div><div>Ln {lineCount}, Col 1 <span className="status-sep"/> UTF-8 <span className="status-sep"/> Rust</div></footer>
+        </main>
+      </div>
+    </div>
+  );
+}
+
+createRoot(document.getElementById("root")).render(<App />);
