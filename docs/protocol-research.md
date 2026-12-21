@@ -16,49 +16,45 @@ The Windows host implements:
 - GATT connection to a selected discovered peripheral;
 - service and characteristic discovery;
 - TX notification subscription;
-- InfoRequest transmission and InfoResponse parsing with an eight-second timeout;
-- a background notification reader that forwards ConsoleNotification messages to the Studio event bus.
+- InfoRequest transmission and InfoResponse parsing;
+- a background notification reader that routes response payloads and forwards ConsoleNotification and ProgramFlowNotification events to the Studio event bus.
 
-The InfoResponse limits are parsed and surfaced to the UI. The host currently uses the handshake for connection validation; the full upload transaction workflow is not implemented.
-
-## Message encoding
+## Framing and messages
 
 A payload is encoded with LEGO's SPIKE-specific COBS variant, each encoded byte is XORed with 0x03, and the frame is terminated by 0x02. A leading 0x01 is used for high-priority framing. This is not ordinary COBS framing.
 
-The Rust crate provides:
-- low- and high-priority frame encoding;
-- complete frame decoding;
-- an incremental frame assembler that tolerates arbitrary notification boundaries, initial low-priority queue delimiters, and high-priority interruptions;
-- BLE packetization using the negotiated packet-size limit;
-- InfoRequest frame creation and fixed-size InfoResponse parsing.
+The Rust crate provides low/high-priority encoding, frame decoding, incremental assembly across fragmented notifications and priority interruptions, packetization by the negotiated max_packet_size, InfoRequest construction, and InfoResponse parsing.
 
-## Program upload groundwork
+## Program upload transaction
 
-The protocol crate now also builds validated upload payloads:
-- StartFileUploadRequest with a fixed-width, NUL-terminated file name, slot, and CRC-32;
-- TransferChunkRequest payloads with running CRC-32 and little-endian chunk lengths;
-- a chunk plan that respects the hub's maximum chunk size and keeps non-final chunks four-byte aligned;
-- ProgramFlowRequest payload creation for start/stop actions.
+The native backend now implements an acknowledged program-upload sequence:
+1. ClearSlotRequest for the selected slot. A NACK is tolerated because an empty slot may already be clear.
+2. StartFileUploadRequest with a fixed-width NUL-terminated filename, slot, and whole-file CRC-32.
+3. TransferChunkRequest messages, each carrying the running CRC-32 and chunk length. Each chunk is sent using BLE packets no larger than max_packet_size and waits for TransferChunkResponse before continuing.
+4. Optional ProgramFlowRequest(Start, slot), only when the caller explicitly requests start-after-upload.
 
-SPIKE CRC-32 input is padded with zero bytes to a four-byte boundary. These payload builders and CRC calculations are unit-tested. They are protocol groundwork only: the desktop app does not yet execute the request/response upload sequence, and the Rust source editor still lacks a compiler/runtime that can produce a hub-executable artifact.
+Every response is checked for its message type, two-byte status payload, and ACK/NACK status. Request timeouts are reported. Upload progress and completion are forwarded to the Studio UI.
+
+The protocol crate creates the upload payload plan and uses chunks no larger than max_chunk_size. Non-final chunks are kept four-byte aligned so the running CRC, which pads each CRC call to a four-byte boundary, matches the whole-file checksum. The last chunk may be shorter.
+
+The upload API accepts bytes that are already executable by the hub. It does not compile Rust source. The current editor's Compile and Upload buttons remain disabled in practice because a Rust-to-hub compiler and runtime are not yet available.
 
 ## Current implementation boundary
 
 Implemented in code:
 - public BLE service and characteristic UUID constants;
-- documented message type constants;
 - frame encoding/decoding and incremental assembly;
-- packet splitting and InfoRequest construction;
-- InfoResponse parsing;
-- initial Windows BLE scanning and device listing;
-- GATT connection, TX notification subscription, and the InfoRequest/InfoResponse handshake;
-- background forwarding of ConsoleNotification text to the UI;
-- validated program-upload payload builders and CRC/chunk planning.
+- BLE packetization using negotiated packet size;
+- InfoRequest/InfoResponse handshake;
+- Windows BLE discovery, GATT connection, and TX notification subscription;
+- console and program-flow notification forwarding;
+- CRC-32 and validated file-upload payload planning;
+- acknowledged ClearSlot, StartFileUpload, TransferChunk, and optional ProgramFlow transactions;
+- request timeouts, response validation, and UI progress events.
 
 Not implemented:
-- program upload transaction, response matching, and program execution;
-- persistent decoding of sensor/device notifications;
 - Rust-to-hub compilation and a hub runtime/BSP;
+- sensor/device notification decoding and a stable public Rust API for motors/sensors/lights;
 - USB DFU firmware installation or a flashable custom firmware.
 
 ## Firmware vs. program deployment
