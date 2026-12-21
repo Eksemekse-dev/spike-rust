@@ -182,7 +182,7 @@ impl Default for FrameAssembler {
 
 impl FrameAssembler {
     pub fn new(max_frame_len: usize) -> Self {
-        Self { active: None, high: Vec::new(), low: Vec::new(), max_frame_len }
+        Self { active: Some(Priority::Low), high: Vec::new(), low: Vec::new(), max_frame_len }
     }
 
     /// Feed a notification fragment and return every complete decoded payload.
@@ -213,10 +213,19 @@ impl FrameAssembler {
                             self.active = Some(Priority::Low);
                         }
                         Some(Priority::Low) => {
-                            self.low.push(0x02);
-                            let frame = core::mem::take(&mut self.low);
-                            completed.push(decode_frame(&frame));
-                            self.active = Some(Priority::Low);
+                            // A leading 0x02 starts/resumes the low-priority
+                            // queue. When bytes are already buffered it closes
+                            // the current frame. This also supports streams
+                            // whose first frame arrives without an initial
+                            // queue delimiter.
+                            if self.low.is_empty() {
+                                self.active = Some(Priority::Low);
+                            } else {
+                                self.low.push(0x02);
+                                let frame = core::mem::take(&mut self.low);
+                                completed.push(decode_frame(&frame));
+                                self.active = Some(Priority::Low);
+                            }
                         }
                     }
                 }
@@ -299,6 +308,15 @@ mod tests {
         results.extend(assembler.feed(&second));
         assert_eq!(results, vec![Ok(vec![0x21, b'h', b'i']), Ok(vec![0x21, b'o', b'k'])]);
     }
+    #[test]
+    fn assembler_accepts_initial_low_queue_delimiter() {
+        let frame = encode_frame(&[0x21, b'o', b'k']);
+        let mut stream = vec![0x02];
+        stream.extend_from_slice(&frame);
+        let mut assembler = FrameAssembler::default();
+        assert_eq!(assembler.feed(&stream), vec![Ok(vec![0x21, b'o', b'k'])]);
+    }
+
     #[test]
     fn assembler_preserves_interrupted_low_priority_frame() {
         let low = encode_frame(&[0x21, b'l', b'o', b'w']);
