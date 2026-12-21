@@ -8,7 +8,14 @@ use futures::StreamExt;
 use serde::Serialize;
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 use tauri::{Emitter, State};
+use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use uuid::Uuid;
+
+const MSG_CLEAR_SLOT_REQUEST: u8 = 0x46;
+const MSG_CLEAR_SLOT_RESPONSE: u8 = 0x47;
+const MSG_START_FILE_UPLOAD_RESPONSE: u8 = 0x0D;
+const MSG_TRANSFER_CHUNK_RESPONSE: u8 = 0x11;
+const MSG_PROGRAM_FLOW_RESPONSE: u8 = 0x1F;
 
 #[derive(Debug, Serialize)]
 struct HubDevice {
@@ -49,10 +56,84 @@ impl From<spike_prime_protocol::HubInfo> for HubInfoDto {
     }
 }
 
+struct HubSession {
+    peripheral: Peripheral,
+    rx: btleplug::api::Characteristic,
+    info: spike_prime_protocol::HubInfo,
+    incoming: mpsc::UnboundedReceiver<Vec<u8>>,
+}
+
 #[derive(Default)]
 struct AppState {
     discovered: Mutex<HashMap<String, Peripheral>>,
-    connected: Mutex<Option<Peripheral>>,
+    connected: AsyncMutex<Option<HubSession>>,
+}
+
+#[derive(Debug, Serialize)]
+struct UploadProgress {
+    sent_chunks: usize,
+    total_chunks: usize,
+    sent_bytes: usize,
+    total_bytes: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct UploadResult {
+    filename: String,
+    slot: u8,
+    bytes_uploaded: usize,
+    chunks_uploaded: usize,
+    started: bool,
+}
+
+async fn send_request(
+    session: &mut HubSession,
+    payload: &[u8],
+    expected_response: u8,
+    allow_nack: bool,
+) -> Result<Vec<u8>, String> {
+    let frame = spike_prime_protocol::encode_frame(payload);
+    let packets = spike_prime_protocol::packetize_frame(
+        &frame,
+        usize::from(session.info.max_packet_size),
+    )
+    .map_err(|error| error.to_string())?;
+
+    for packet in packets {
+        session
+            .peripheral
+            .write(&session.rx, &packet, WriteType::WithoutResponse)
+            .await
+            .map_err(|error| format!("Błąd zapisu BLE: {error}"))?;
+    }
+
+    let response = tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            let payload = session
+                .incoming
+                .recv()
+                .await
+                .ok_or_else(|| "Strumień powiadomień huba został zamknięty.".to_string())?;
+
+            if payload.first() == Some(&expected_response) {
+                return Ok(payload);
+            }
+            // Console, program-flow and device notifications are asynchronous.
+            // They are already forwarded to the UI by the notification task.
+        }
+    })
+    .await
+    .map_err(|_| format!("Hub nie odpowiedział na wiadomość 0x{expected_response:02X} w ciągu 12 sekund."))??;
+
+    if response.len() != 2 {
+        return Err(format!("Nieprawidłowa długość odpowiedzi 0x{expected_response:02X}."));
+    }
+    match response[1] {
+        0 => Ok(response),
+        1 if allow_nack => Ok(response),
+        1 => Err(format!("Hub odrzucił żądanie 0x{:02X} (NACK).", payload[0])),
+        status => Err(format!("Hub zwrócił nieznany status {status} dla odpowiedzi 0x{expected_response:02X}.")),
+    }
 }
 
 #[tauri::command]
@@ -60,7 +141,6 @@ async fn scan_hubs(state: State<'_, AppState>) -> Result<Vec<HubDevice>, String>
     let manager = Manager::new()
         .await
         .map_err(|error| format!("Nie można uruchomić Bluetooth LE: {error}"))?;
-
     let adapters = manager
         .adapters()
         .await
@@ -79,7 +159,6 @@ async fn scan_hubs(state: State<'_, AppState>) -> Result<Vec<HubDevice>, String>
             .start_scan(ScanFilter { services: vec![service] })
             .await
             .map_err(|error| format!("Nie można rozpocząć skanowania BLE: {error}"))?;
-
         tokio::time::sleep(Duration::from_secs(5)).await;
 
         let peripherals = adapter
@@ -92,7 +171,6 @@ async fn scan_hubs(state: State<'_, AppState>) -> Result<Vec<HubDevice>, String>
                 .properties()
                 .await
                 .map_err(|error| format!("Nie można odczytać danych urządzenia BLE: {error}"))?;
-
             if let Some(properties) = properties {
                 if properties.services.contains(&service) {
                     found.push((
@@ -117,13 +195,11 @@ async fn scan_hubs(state: State<'_, AppState>) -> Result<Vec<HubDevice>, String>
     found.sort_by(|a, b| a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase()));
     found.dedup_by(|a, b| a.0.id == b.0.id);
 
-    let devices = found.iter().map(|(device, _)| {
-        HubDevice {
-            id: device.id.clone(),
-            name: device.name.clone(),
-            address: device.address.clone(),
-            rssi: device.rssi,
-        }
+    let devices = found.iter().map(|(device, _)| HubDevice {
+        id: device.id.clone(),
+        name: device.name.clone(),
+        address: device.address.clone(),
+        rssi: device.rssi,
     }).collect();
 
     let mut discovered = state.discovered
@@ -138,7 +214,15 @@ async fn scan_hubs(state: State<'_, AppState>) -> Result<Vec<HubDevice>, String>
 }
 
 #[tauri::command]
-async fn connect_hub(app: tauri::AppHandle, state: State<'_, AppState>, id: String) -> Result<HubInfoDto, String> {
+async fn connect_hub(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<HubInfoDto, String> {
+    if state.connected.lock().await.is_some() {
+        return Err("Najpierw rozłącz aktualny hub.".to_string());
+    }
+
     let peripheral = state.discovered
         .lock()
         .map_err(|_| "Stan skanowania BLE jest niedostępny.".to_string())?
@@ -152,7 +236,6 @@ async fn connect_hub(app: tauri::AppHandle, state: State<'_, AppState>, id: Stri
         peripheral.connect().await
             .map_err(|error| format!("Nie udało się połączyć z hubem: {error}"))?;
     }
-
     peripheral.discover_services().await
         .map_err(|error| format!("Nie udało się odczytać usług GATT huba: {error}"))?;
 
@@ -160,8 +243,8 @@ async fn connect_hub(app: tauri::AppHandle, state: State<'_, AppState>, id: Stri
         .map_err(|error| error.to_string())?;
     let tx_uuid = Uuid::parse_str(spike_prime_protocol::TX_CHARACTERISTIC_UUID)
         .map_err(|error| error.to_string())?;
-
     let characteristics = peripheral.characteristics();
+
     let rx = characteristics.iter()
         .find(|characteristic| characteristic.uuid == rx_uuid)
         .cloned()
@@ -172,7 +255,7 @@ async fn connect_hub(app: tauri::AppHandle, state: State<'_, AppState>, id: Stri
         .ok_or_else(|| "Hub nie udostępnia charakterystyki TX SPIKE.".to_string())?;
 
     if !rx.properties.contains(CharPropFlags::WRITE_WITHOUT_RESPONSE) {
-        return Err("Charakterystyka RX nie obsługuje wymaganej operacji Write Without Response.".to_string());
+        return Err("Charakterystyka RX nie obsługuje Write Without Response.".to_string());
     }
     if !tx.properties.contains(CharPropFlags::NOTIFY) {
         return Err("Charakterystyka TX nie obsługuje powiadomień BLE.".to_string());
@@ -183,34 +266,8 @@ async fn connect_hub(app: tauri::AppHandle, state: State<'_, AppState>, id: Stri
     let mut notifications = peripheral.notifications().await
         .map_err(|error| format!("Nie można otworzyć strumienia powiadomień BLE: {error}"))?;
 
-    let request = spike_prime_protocol::info_request_frame();
-    peripheral.write(&rx, &request, WriteType::WithoutResponse).await
-        .map_err(|error| format!("Nie udało się wysłać InfoRequest: {error}"))?;
-
-    let response = tokio::time::timeout(Duration::from_secs(8), async {
-        let mut assembler = spike_prime_protocol::FrameAssembler::default();
-        while let Some(notification) = notifications.next().await {
-            if notification.uuid != tx_uuid {
-                continue;
-            }
-            for frame in assembler.feed(&notification.value) {
-                if let Ok(payload) = frame {
-                    if payload.first() == Some(&spike_prime_protocol::MSG_INFO_RESPONSE) {
-                        if let Ok(info) = spike_prime_protocol::HubInfo::parse(&payload) {
-                            return Some(info);
-                        }
-                    }
-                }
-            }
-        }
-        None
-    }).await
-        .map_err(|_| "Hub nie odpowiedział na InfoRequest w ciągu 8 sekund.".to_string())?
-        .ok_or_else(|| "Strumień BLE zakończył się przed otrzymaniem InfoResponse.".to_string())?;
-
-    *state.connected.lock()
-        .map_err(|_| "Stan połączenia BLE jest niedostępny.".to_string())? = Some(peripheral);
-
+    let (incoming_tx, incoming_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let app_for_notifications = app.clone();
     tokio::spawn(async move {
         let mut assembler = spike_prime_protocol::FrameAssembler::default();
         while let Some(notification) = notifications.next().await {
@@ -220,35 +277,163 @@ async fn connect_hub(app: tauri::AppHandle, state: State<'_, AppState>, id: Stri
             for frame in assembler.feed(&notification.value) {
                 if let Ok(payload) = frame {
                     if payload.first() == Some(&spike_prime_protocol::MSG_CONSOLE_NOTIFICATION) {
-                        let text_bytes = payload[1..].split(|byte| *byte == 0).next().unwrap_or(&[]);
+                        let text_bytes = payload.get(1..).unwrap_or(&[])
+                            .split(|byte| *byte == 0).next().unwrap_or(&[]);
                         let line = String::from_utf8_lossy(text_bytes).to_string();
-                        let _ = app.emit("hub-console-log", line);
+                        let _ = app_for_notifications.emit("hub-console-log", line);
+                    } else if payload.first() == Some(&0x20) {
+                        let _ = app_for_notifications.emit("hub-program-flow", payload.get(1).copied().unwrap_or(0xFF));
+                    }
+                    if incoming_tx.send(payload).is_err() {
+                        break;
                     }
                 }
             }
         }
-        let _ = app.emit("hub-console-log", "[BLE] Strumień powiadomień został zakończony.");
+        let _ = app_for_notifications.emit("hub-console-log", "[BLE] Strumień powiadomień został zakończony.");
     });
 
-    Ok(response.into())
+    let info_request = spike_prime_protocol::info_request_frame();
+    let packets = spike_prime_protocol::packetize_frame(
+        &info_request,
+        20,
+    ).map_err(|error| error.to_string())?;
+    for packet in packets {
+        peripheral.write(&rx, &packet, WriteType::WithoutResponse).await
+            .map_err(|error| format!("Nie udało się wysłać InfoRequest: {error}"))?;
+    }
+
+    let info_payload = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let payload = incoming_rx.recv().await
+                .ok_or_else(|| "Strumień BLE zakończył się przed otrzymaniem InfoResponse.".to_string())?;
+            if payload.first() == Some(&spike_prime_protocol::MSG_INFO_RESPONSE) {
+                return Ok(payload);
+            }
+        }
+    }).await
+        .map_err(|_| "Hub nie odpowiedział na InfoRequest w ciągu 8 sekund.".to_string())??;
+
+    let info = spike_prime_protocol::HubInfo::parse(&info_payload)
+        .map_err(|error| format!("Nieprawidłowy InfoResponse: {error}"))?;
+    if info.max_packet_size == 0 || info.max_chunk_size < 4 || info.max_message_size == 0 {
+        return Err("Hub zwrócił nieprawidłowe limity transferu.".to_string());
+    }
+
+    *state.connected.lock().await = Some(HubSession {
+        peripheral,
+        rx,
+        info,
+        incoming: incoming_rx,
+    });
+
+    Ok(info.into())
 }
 
 #[tauri::command]
 async fn disconnect_hub(state: State<'_, AppState>) -> Result<(), String> {
-    let peripheral = state.connected.lock()
-        .map_err(|_| "Stan połączenia BLE jest niedostępny.".to_string())?
-        .take();
-
-    if let Some(peripheral) = peripheral {
-        peripheral.disconnect().await
+    let session = state.connected.lock().await.take();
+    if let Some(session) = session {
+        session.peripheral.disconnect().await
             .map_err(|error| format!("Nie udało się rozłączyć huba: {error}"))?;
     }
     Ok(())
 }
 
 #[tauri::command]
-fn build_info_request() -> Vec<u8> {
-    spike_prime_protocol::info_request_frame()
+async fn upload_program(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    filename: String,
+    slot: u8,
+    program: Vec<u8>,
+    start_after_upload: bool,
+) -> Result<UploadResult, String> {
+    if program.is_empty() {
+        return Err("Plik programu jest pusty.".to_string());
+    }
+    let mut connected = state.connected.lock().await;
+    let session = connected.as_mut()
+        .ok_or_else(|| "Najpierw połącz się z hubem SPIKE Prime.".to_string())?;
+
+    let plan = spike_prime_protocol::build_upload_plan(
+        &filename,
+        slot,
+        &program,
+        session.info.max_chunk_size,
+    ).map_err(|error| format!("Nie można przygotować uploadu: {error}"))?;
+
+    if plan.start_payload.len() > usize::from(session.info.max_message_size) {
+        return Err("StartFileUploadRequest przekracza limit wiadomości huba.".to_string());
+    }
+    if plan.transfer_payloads.iter().any(|chunk| chunk.len() > usize::from(session.info.max_message_size)) {
+        return Err("Chunk transferu przekracza limit wiadomości huba.".to_string());
+    }
+
+    let clear_payload = [MSG_CLEAR_SLOT_REQUEST, slot];
+    let _ = send_request(session, &clear_payload, MSG_CLEAR_SLOT_RESPONSE, true).await?;
+
+    send_request(
+        session,
+        &plan.start_payload,
+        MSG_START_FILE_UPLOAD_RESPONSE,
+        false,
+    ).await?;
+
+    let total_chunks = plan.transfer_payloads.len();
+    let mut sent_bytes = 0usize;
+    for (index, chunk_payload) in plan.transfer_payloads.iter().enumerate() {
+        let chunk_len = usize::from(u16::from_le_bytes([chunk_payload[5], chunk_payload[6]]));
+        send_request(session, chunk_payload, MSG_TRANSFER_CHUNK_RESPONSE, false).await?;
+        sent_bytes += chunk_len;
+        let _ = app.emit("hub-upload-progress", UploadProgress {
+            sent_chunks: index + 1,
+            total_chunks,
+            sent_bytes,
+            total_bytes: program.len(),
+        });
+    }
+
+    let started = if start_after_upload {
+        let start = spike_prime_protocol::program_flow_payload(
+            spike_prime_protocol::PROGRAM_ACTION_START,
+            slot,
+        ).map_err(|error| error.to_string())?;
+        send_request(session, &start, MSG_PROGRAM_FLOW_RESPONSE, false).await?;
+        true
+    } else {
+        false
+    };
+
+    let result = UploadResult {
+        filename,
+        slot,
+        bytes_uploaded: sent_bytes,
+        chunks_uploaded: total_chunks,
+        started,
+    };
+    let _ = app.emit("hub-upload-finished", &result);
+    Ok(result)
+}
+
+#[tauri::command]
+async fn control_program(
+    state: State<'_, AppState>,
+    slot: u8,
+    start: bool,
+) -> Result<(), String> {
+    let mut connected = state.connected.lock().await;
+    let session = connected.as_mut()
+        .ok_or_else(|| "Najpierw połącz się z hubem SPIKE Prime.".to_string())?;
+    let action = if start {
+        spike_prime_protocol::PROGRAM_ACTION_START
+    } else {
+        spike_prime_protocol::PROGRAM_ACTION_STOP
+    };
+    let payload = spike_prime_protocol::program_flow_payload(action, slot)
+        .map_err(|error| error.to_string())?;
+    send_request(session, &payload, MSG_PROGRAM_FLOW_RESPONSE, false).await?;
+    Ok(())
 }
 
 fn main() {
@@ -258,7 +443,8 @@ fn main() {
             scan_hubs,
             connect_hub,
             disconnect_hub,
-            build_info_request
+            upload_program,
+            control_program
         ])
         .run(tauri::generate_context!())
         .expect("error while running SpikeRust Studio");
